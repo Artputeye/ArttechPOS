@@ -1,7 +1,7 @@
 # ArttechPOS — Physical Database Schema Specification
 
-> Status: proposed v1 schema for review; not yet implemented as SQL migrations.  
-> Central database: PostgreSQL. POS local database: SQLite per device.  
+> Status: proposed v1 schema for review; not yet implemented as SQL migrations.
+> Central database: PostgreSQL. POS local persistence: IndexedDB per PWA installation.
 > Business timezone: Asia/Bangkok. Persist instants in UTC.
 
 ## 1. Scope and design decisions
@@ -9,7 +9,7 @@
 - One business profile, one branch, one shared stock pool.
 - UUID identifiers for all records that can cross device/server boundaries.
 - PostgreSQL is authoritative for accepted central records, stock ledger, and controlled tax-document numbering.
-- SQLite persists local sales before they are acknowledged as safely recorded by the POS.
+- IndexedDB persists local sales before they are acknowledged as safely recorded by the POS.
 - Use fixed-point decimal values for money and quantities; never use floating-point for financial calculations.
 - Issued tax documents, payments, sales, and stock movements are immutable. Corrections are represented by explicit reversal/return/credit/debit records.
 - Keep a branch identity on business transactions where useful, but do not introduce multi-branch operational complexity in v1.
@@ -41,7 +41,8 @@ erDiagram
     role ||--o{ user_role : grants
     app_user ||--o{ user_role : assigned
     category ||--o{ product : groups
-    unit ||--o{ product : measures
+    unit ||--o{ product_unit : configures
+    product ||--|{ product_unit : offers
     product ||--o{ product_barcode : identified_by
     product ||--o| stock_balance : summarized_by
     product ||--o{ stock_movement : moves
@@ -49,6 +50,7 @@ erDiagram
     customer o|--o{ sale : places
     sale ||--|{ sale_item : contains
     sale ||--o{ payment : receives
+    payment ||--o{ payment_refund : refunded_by
     sale ||--o{ sale_return : returned_by
     sale ||--o| tax_document : evidenced_by
     tax_document ||--|{ tax_document_item : contains
@@ -79,10 +81,11 @@ erDiagram
 | phone | VARCHAR(50) | NULL |
 | email | VARCHAR(254) | NULL |
 | vat_registered | BOOLEAN | NOT NULL DEFAULT false |
+| is_active | BOOLEAN | NOT NULL DEFAULT true |
 | default_currency | CHAR(3) | NOT NULL DEFAULT 'THB' |
 | created_at / updated_at | TIMESTAMPTZ | NOT NULL |
 
-Constraint: enforce exactly one active business profile at the application/bootstrap level; tax_id must be indexed. Store branch tax identity separately when legally required.
+Constraints: enforce at most one active business profile with a partial unique index on `is_active`; bootstrap must create the initial profile before POS operation. Add a normal index on `tax_id`. Store branch tax identity separately when legally required.
 
 #### branch_profile
 
@@ -97,7 +100,7 @@ Constraint: enforce exactly one active business profile at the application/boots
 | is_active | BOOLEAN | NOT NULL DEFAULT true |
 | created_at / updated_at | TIMESTAMPTZ | NOT NULL |
 
-V1 should contain one active branch. Do not hardcode a branch UUID in source code.
+Add a partial unique index on `is_active` so at most one branch can be active. Bootstrap must create the initial branch before POS operation. V1 should contain one active branch. Do not hardcode a branch UUID in source code.
 
 ### 4.2 Identity and access
 
@@ -120,6 +123,8 @@ V1 should contain one active branch. Do not hardcode a branch UUID in source cod
 - `permission(id UUID PK, code VARCHAR(100) UNIQUE NOT NULL, description TEXT)`
 - `user_role(user_id UUID FK app_user, role_id UUID FK role, PRIMARY KEY(user_id, role_id))`
 - `role_permission(role_id UUID FK role, permission_id UUID FK permission, PRIMARY KEY(role_id, permission_id))`
+
+Seed the permission `inventory.negative_stock.override`. Grant it to the built-in `manager` role only by default; do not grant it to `cashier`. Authorization checks use the permission code, not a client-supplied role name. Any later role-permission change must be audited.
 
 #### refresh_token
 
@@ -161,7 +166,9 @@ Never trust an unregistered or revoked device to upload sales.
 
 #### unit
 
-`id UUID PK, code VARCHAR(30) UNIQUE NOT NULL, name VARCHAR(80) NOT NULL, decimal_places SMALLINT NOT NULL DEFAULT 0 CHECK (decimal_places BETWEEN 0 AND 4)`
+Units are configurable master data managed through a back-office Product Units Settings screen. Authorized users may create units, edit display names and decimal precision, and deactivate units. Common units may be seeded as editable records, not immutable enums. A unit referenced by a product or historical transaction must not be physically deleted. Unit codes are stable once referenced; display names may be edited. Each unit defines maximum entered-quantity precision from 0 through 4 decimal places. Validate in API and PWA; reject excess precision rather than silently rounding.
+
+`id UUID PK, code VARCHAR(30) UNIQUE NOT NULL, name VARCHAR(80) NOT NULL, decimal_places SMALLINT NOT NULL DEFAULT 0 CHECK (decimal_places BETWEEN 0 AND 4), is_active BOOLEAN NOT NULL DEFAULT true, sort_order SMALLINT NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL`
 
 #### product
 
@@ -169,14 +176,13 @@ Never trust an unregistered or revoked device to upload sales.
 |---|---|---|
 | id | UUID | PK |
 | category_id | UUID | FK category, NULL allowed |
-| unit_id | UUID | FK unit |
+| base_unit_id | UUID | FK unit; canonical stock unit for this product |
 | sku | VARCHAR(80) | NOT NULL UNIQUE |
 | name | VARCHAR(250) | NOT NULL |
 | description | TEXT | NULL |
 | product_type | VARCHAR(20) | NOT NULL CHECK: 'stock' or 'service' |
 | cost_price | NUMERIC(18,4) | NOT NULL DEFAULT 0 CHECK >= 0 |
-| selling_price | NUMERIC(18,4) | NOT NULL CHECK >= 0 |
-| tax_profile_id | UUID | FK tax_profile, nullable until tax setup complete |
+| tax_profile_id | UUID | NULL until tax setup; add FK in the tax-configuration migration after tax_profile exists |
 | track_stock | BOOLEAN | NOT NULL DEFAULT true |
 | is_active | BOOLEAN | NOT NULL DEFAULT true |
 | created_at / updated_at | TIMESTAMPTZ | NOT NULL |
@@ -187,10 +193,15 @@ Never trust an unregistered or revoked device to upload sales.
 
 Add a partial unique index to allow at most one primary barcode per product.
 
-#### price_list and product_price
+#### price_list, product_unit, and product_price
 
-- `price_list(id UUID PK, code VARCHAR(40) UNIQUE NOT NULL, name VARCHAR(120) NOT NULL, currency CHAR(3) NOT NULL DEFAULT 'THB', is_default BOOLEAN NOT NULL DEFAULT false, is_active BOOLEAN NOT NULL DEFAULT true)`
-- `product_price(id UUID PK, price_list_id UUID FK price_list, product_id UUID FK product, unit_price NUMERIC(18,4) NOT NULL CHECK >= 0, valid_from TIMESTAMPTZ NOT NULL, valid_to TIMESTAMPTZ NULL, UNIQUE(price_list_id, product_id, valid_from))`
+- price_list: id UUID PK, code VARCHAR(40) UNIQUE NOT NULL, name VARCHAR(120) NOT NULL, currency CHAR(3) NOT NULL DEFAULT 'THB', is_default BOOLEAN NOT NULL DEFAULT false, is_active BOOLEAN NOT NULL DEFAULT true.
+- product_unit: id UUID PK, product_id UUID FK product NOT NULL, unit_id UUID FK unit NOT NULL, mapping_version INTEGER NOT NULL DEFAULT 1 CHECK > 0, conversion_factor NUMERIC(18,4) NOT NULL CHECK > 0, can_purchase BOOLEAN NOT NULL DEFAULT false, can_sell BOOLEAN NOT NULL DEFAULT false, is_base_unit BOOLEAN NOT NULL DEFAULT false, is_active BOOLEAN NOT NULL DEFAULT true, sort_order SMALLINT NOT NULL DEFAULT 0, UNIQUE(product_id, unit_id, mapping_version). Add partial unique indexes on `(product_id, unit_id) WHERE is_active` and `(product_id) WHERE is_active AND is_base_unit`; add CHECK `NOT is_base_unit OR conversion_factor = 1`.
+- product_price: id UUID PK, price_list_id UUID FK price_list NOT NULL, product_unit_id UUID FK product_unit NOT NULL, unit_price NUMERIC(18,4) NOT NULL CHECK >= 0, valid_from TIMESTAMPTZ NOT NULL, valid_to TIMESTAMPTZ NULL CHECK (valid_to IS NULL OR valid_to > valid_from), UNIQUE(price_list_id, product_unit_id, valid_from). Prevent overlapping effective periods for the same price list/product-unit pair in the pricing service transaction.
+
+Every stock-tracked product must have exactly one active base-unit mapping with conversion_factor = 1; enforce at most one with a partial unique index and require exactly one before activating the product in the catalogue service. The active base mapping's unit_id must equal product.base_unit_id; validate this invariant in the catalogue service transaction. Other product units define how many base units one purchase/selling unit represents. Example: a beer product uses bottle as its base unit and case as a purchase/selling unit with conversion_factor = 24. Receiving 5 cases adds 120 bottles; selling 2 bottles or 1 case deducts 2 or 24 bottles from the same balance. Conversion factors belong to the product because a case may contain a different count for another product.
+
+A product unit can be enabled for purchasing, selling, or both, and can have its own price. `mapping_version` is incremented when a mapping is replaced; the old mapping is deactivated and retained for historical references, while a new row is inserted. Never reactivate or edit a mapping already referenced by a posted transaction. Enforce at most one active mapping for each product/unit pair. Validate entered quantity against selected-unit precision and converted quantity against base-unit precision. Reject invalid precision; do not silently round stock quantities. v1 supports direct conversion to the base unit only, with no conversion chains.
 
 The sale line stores the applied price snapshot; later price changes must not affect completed sales.
 
@@ -200,7 +211,7 @@ V1 uses one shared stock pool. Do not create warehouse tables in v1.
 
 #### stock_balance
 
-`product_id UUID PK FK product, quantity_on_hand NUMERIC(18,4) NOT NULL DEFAULT 0, updated_at TIMESTAMPTZ NOT NULL`
+`product_id UUID PK FK product, quantity_on_hand NUMERIC(18,4) NOT NULL DEFAULT 0, updated_at TIMESTAMPTZ NOT NULL`. quantity_on_hand is always expressed in the product base unit.
 
 #### stock_movement
 
@@ -209,7 +220,7 @@ V1 uses one shared stock pool. Do not create warehouse tables in v1.
 | id | UUID | PK |
 | product_id | UUID | FK product |
 | movement_type | VARCHAR(30) | NOT NULL; receipt, sale, return, adjustment, reversal |
-| quantity_delta | NUMERIC(18,4) | NOT NULL CHECK <> 0 |
+| quantity_delta | NUMERIC(18,4) | NOT NULL CHECK <> 0; always expressed in the product base unit |
 | unit_cost | NUMERIC(18,4) | NULL |
 | source_type | VARCHAR(40) | NOT NULL |
 | source_id | UUID | NOT NULL |
@@ -217,7 +228,35 @@ V1 uses one shared stock pool. Do not create warehouse tables in v1.
 | created_by | UUID | FK app_user, NULL for controlled system events |
 | created_at | TIMESTAMPTZ | NOT NULL |
 
-Indexes: `(product_id, occurred_at)`, `(source_type, source_id)`. Stock balance is a transactional projection of movements; update both within one database transaction. Define negative-stock policy before implementing checkout.
+Indexes: `(product_id, occurred_at)`, `(source_type, source_id)`. Stock balance is a transactional projection of movements; update both within one database transaction. During checkout, lock the relevant `stock_balance` rows and re-check current central quantity before accepting the sale. Negative stock is blocked unless a valid Manager override is recorded.
+
+#### negative_stock_override
+
+One record is required for each sale item that takes stock below zero under an authorized Manager override. This is an immutable approval/audit record, not a general-purpose stock adjustment.
+
+| Column | Type | Rules |
+|---|---|---|
+| id | UUID | PK |
+| sale_id | UUID | FK sale, NOT NULL |
+| sale_item_id | UUID | FK sale_item, NOT NULL |
+| product_id | UUID | FK product, NOT NULL |
+| cashier_id | UUID | FK app_user, NOT NULL |
+| approver_user_id | UUID | FK app_user, NOT NULL; must have `inventory.negative_stock.override` |
+| device_id | UUID | FK pos_device, NOT NULL |
+| quantity_before | NUMERIC(18,4) | NOT NULL |
+| quantity_sold | NUMERIC(18,4) | NOT NULL CHECK > 0 |
+| shortage_quantity | NUMERIC(18,4) | NOT NULL CHECK > 0 |
+| reason | TEXT | NOT NULL |
+| approval_mode | VARCHAR(20) | online, offline_grant |
+| offline_grant_id | UUID | FK offline_manager_grant, NULL; required for offline_grant |
+| approved_at | TIMESTAMPTZ | NOT NULL; approver action time |
+| received_at | TIMESTAMPTZ | NULL until server accepts |
+
+Add a unique constraint on `sale_item_id` so one sale line cannot create duplicate approvals. The server validates that the recorded shortage is consistent with the locked stock balance and accepted sale quantity. The approval record, sale, stock movement, balance update, audit log, and grant consumption (when applicable) must commit in one PostgreSQL transaction.
+
+#### offline_manager_grant
+
+A server-issued, signed, device-bound, short-lived capability allowing a named Manager to authorize negative-stock sales while disconnected. Store the grant metadata server-side: `id UUID PK, device_id UUID FK pos_device NOT NULL, manager_user_id UUID FK app_user NOT NULL, permission_code VARCHAR(100) NOT NULL CHECK = 'inventory.negative_stock.override', token_hash TEXT NOT NULL UNIQUE, issued_at TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ NULL, consumed_at TIMESTAMPTZ NULL, consumed_sale_id UUID FK sale NULL`. The signed token is held locally by the PWA; only its hash is stored centrally. Bind it to the device, manager, permission, expiry, and grant ID. The server verifies the signature and consumes the grant atomically on sync. Do not issue or renew grants while offline. If no unexpired, unrevoked grant is available, offline checkout must block the negative-stock override. A grant must not silently authorize another user or another device.
 
 #### stock_adjustment and stock_adjustment_item
 
@@ -267,7 +306,7 @@ Add non-negative checks for totals and indexes on `(business_date, status)`, `(d
 
 #### sale_item
 
-`id UUID PK, sale_id UUID FK sale NOT NULL, product_id UUID FK product, sku_snapshot VARCHAR(80), name_snapshot VARCHAR(250) NOT NULL, unit_name_snapshot VARCHAR(80), quantity NUMERIC(18,4) NOT NULL CHECK > 0, unit_price NUMERIC(18,4) NOT NULL CHECK >= 0, discount_amount NUMERIC(18,2) NOT NULL DEFAULT 0, tax_type_snapshot VARCHAR(30) NOT NULL, tax_rate_snapshot NUMERIC(8,5) NOT NULL DEFAULT 0, taxable_amount NUMERIC(18,2) NOT NULL, tax_amount NUMERIC(18,2) NOT NULL, line_total NUMERIC(18,2) NOT NULL`
+`id UUID PK, sale_id UUID FK sale NOT NULL, product_id UUID FK product, sku_snapshot VARCHAR(80), name_snapshot VARCHAR(250) NOT NULL, product_unit_id UUID FK product_unit NULL, unit_name_snapshot VARCHAR(80) NOT NULL, unit_code_snapshot VARCHAR(30) NOT NULL, conversion_factor_snapshot NUMERIC(18,4) NOT NULL CHECK > 0, base_quantity NUMERIC(18,4) NOT NULL CHECK > 0, base_unit_code_snapshot VARCHAR(30) NOT NULL, base_unit_name_snapshot VARCHAR(80) NOT NULL, quantity NUMERIC(18,4) NOT NULL CHECK > 0, unit_price NUMERIC(18,4) NOT NULL CHECK >= 0, discount_amount NUMERIC(18,2) NOT NULL DEFAULT 0, tax_type_snapshot VARCHAR(30) NOT NULL, tax_rate_snapshot NUMERIC(8,5) NOT NULL DEFAULT 0, taxable_amount NUMERIC(18,2) NOT NULL, tax_amount NUMERIC(18,2) NOT NULL, line_total NUMERIC(18,2) NOT NULL`
 
 The product FK may be nullable for a controlled historical/manual line, but the snapshots must remain present.
 
@@ -275,13 +314,25 @@ The product FK may be nullable for a controlled historical/manual line, but the 
 
 #### payment_method
 
-`id UUID PK, code VARCHAR(40) UNIQUE NOT NULL, name VARCHAR(100) NOT NULL, method_type VARCHAR(30) NOT NULL, is_active BOOLEAN NOT NULL DEFAULT true`
+id UUID PK, code VARCHAR(40) UNIQUE NOT NULL, name VARCHAR(100) NOT NULL, method_type VARCHAR(30) NOT NULL CHECK IN ('cash','bank_transfer','qr','card','e_wallet'), requires_reference BOOLEAN NOT NULL DEFAULT false, is_active BOOLEAN NOT NULL DEFAULT true, sort_order SMALLINT NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
+
+Seed configurable methods for v1: CASH (cash), BANK_TRANSFER (bank_transfer), PROMPTPAY_QR (qr), CARD (card), and E_WALLET (e_wallet). These are master-data records, not hard-coded frontend choices. Authorized settings users may activate/deactivate methods and change display names/order; historical payments retain method code/name snapshots. Do not delete a method referenced by a payment. No payment gateway, bank API, QR generation, or automatic settlement integration is included in v1; non-cash receipts are recorded after the cashier confirms the external payment.
 
 #### payment
 
-`id UUID PK, sale_id UUID FK sale NOT NULL, payment_method_id UUID FK payment_method NOT NULL, amount NUMERIC(18,2) NOT NULL CHECK > 0, status VARCHAR(20) NOT NULL, reference_no VARCHAR(120), paid_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL`
+id UUID PK, sale_id UUID FK sale NOT NULL, payment_method_id UUID FK payment_method NOT NULL, method_code_snapshot VARCHAR(40) NOT NULL, method_name_snapshot VARCHAR(100) NOT NULL, amount NUMERIC(18,2) NOT NULL CHECK > 0, cash_received_amount NUMERIC(18,2) NULL CHECK >= 0, change_amount NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK >= 0, status VARCHAR(20) NOT NULL CHECK IN ('confirmed','failed','voided'), reference_no VARCHAR(120) NULL, confirmation_mode VARCHAR(20) NOT NULL CHECK IN ('online','offline'), confirmed_by UUID FK app_user NOT NULL, paid_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL
 
-Support multiple payment rows for split tender. Define refund records explicitly; do not mutate a successful payment amount to represent a refund.
+Each row represents one tender portion applied to a sale. A sale may have multiple payment rows (split tender), including repeated use of the same method. The sum of confirmed payment amounts must equal sale grand_total before the sale can be finalized. Partial tenders may remain only during an in-progress checkout; failed or voided tenders do not count toward the paid total. Enforce final reconciliation in the sales/payment service transaction.
+
+For cash, amount is applied to the bill, cash_received_amount is physical cash handed over, and change_amount is change returned. Require received cash to be at least the applied amount and verify change_amount = cash_received_amount - amount. For non-cash methods, cash-specific fields are NULL/zero and amount is the confirmed amount. Store a reference when available; never store card numbers, CVV, PIN, banking credentials, or other payment secrets.
+
+Offline POS may record a cashier-confirmed payment with confirmation_mode='offline'; it remains locally pending synchronization and must be visibly marked as not yet server-acknowledged. Server sync validates device/user authorization and idempotency. Offline confirmation is an operator attestation, not independent bank settlement verification. Preserve cashier identity and confirmation time for audit.
+
+#### payment_refund
+
+id UUID PK, payment_id UUID FK payment NOT NULL, amount NUMERIC(18,2) NOT NULL CHECK > 0, status VARCHAR(20) NOT NULL CHECK IN ('pending','confirmed','failed','voided'), reference_no VARCHAR(120) NULL, reason TEXT NOT NULL, processed_by UUID FK app_user NOT NULL, confirmation_mode VARCHAR(20) NOT NULL CHECK IN ('online','offline'), refunded_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL
+
+Refunds are separate immutable records linked to the original payment. Cumulative confirmed refunds for a payment must not exceed its confirmed original amount; enforce this under transaction/row lock. Never edit or delete the original payment to represent a refund. A return may create multiple refund rows when value is returned through more than one original tender. External refunds/settlement through banks or card providers are manual in v1 and must be confirmed by an authorized operator.
 
 #### sale_return and sale_return_item
 
@@ -294,16 +345,16 @@ Enforce returned quantity not exceeding original sold quantity through transacti
 
 #### purchase and purchase_item
 
-- Header: `id UUID PK, purchase_no VARCHAR(50) UNIQUE, supplier_id UUID FK supplier, status VARCHAR(20) NOT NULL, supplier_invoice_no VARCHAR(80), business_date DATE NOT NULL, subtotal NUMERIC(18,2) NOT NULL, tax_total NUMERIC(18,2) NOT NULL, grand_total NUMERIC(18,2) NOT NULL, created_by UUID FK app_user, created_at TIMESTAMPTZ NOT NULL`.
-- Item: `id UUID PK, purchase_id UUID FK purchase, product_id UUID FK product, name_snapshot VARCHAR(250) NOT NULL, quantity NUMERIC(18,4) NOT NULL CHECK > 0, unit_cost NUMERIC(18,4) NOT NULL CHECK >= 0, tax_type_snapshot VARCHAR(30) NOT NULL, tax_rate_snapshot NUMERIC(8,5) NOT NULL, taxable_amount NUMERIC(18,2) NOT NULL, tax_amount NUMERIC(18,2) NOT NULL, line_total NUMERIC(18,2) NOT NULL`.
+- Header: `id UUID PK, purchase_no VARCHAR(50) UNIQUE, supplier_id UUID FK supplier, status VARCHAR(20) NOT NULL CHECK IN ('draft','received','voided'), supplier_invoice_no VARCHAR(80), business_date DATE NOT NULL, subtotal NUMERIC(18,2) NOT NULL CHECK >= 0, tax_total NUMERIC(18,2) NOT NULL CHECK >= 0, grand_total NUMERIC(18,2) NOT NULL CHECK >= 0, created_by UUID FK app_user, received_by UUID FK app_user NULL, received_at TIMESTAMPTZ NULL, created_at TIMESTAMPTZ NOT NULL`.
+- Item: `id UUID PK, purchase_id UUID FK purchase, product_id UUID FK product, name_snapshot VARCHAR(250) NOT NULL, product_unit_id UUID FK product_unit NULL, unit_code_snapshot VARCHAR(30) NOT NULL, unit_name_snapshot VARCHAR(80) NOT NULL, conversion_factor_snapshot NUMERIC(18,4) NOT NULL CHECK > 0, base_quantity NUMERIC(18,4) NOT NULL CHECK > 0, base_unit_code_snapshot VARCHAR(30) NOT NULL, base_unit_name_snapshot VARCHAR(80) NOT NULL, quantity NUMERIC(18,4) NOT NULL CHECK > 0, unit_cost NUMERIC(18,4) NOT NULL CHECK >= 0, tax_type_snapshot VARCHAR(30) NOT NULL, tax_rate_snapshot NUMERIC(8,5) NOT NULL, taxable_amount NUMERIC(18,2) NOT NULL, tax_amount NUMERIC(18,2) NOT NULL, line_total NUMERIC(18,2) NOT NULL`.
 
-Posting a received purchase creates stock movements in the same transaction.
+Only transition from `draft` to `received` posts stock movements, atomically with the purchase status update. A received purchase is immutable; corrections use a reversal/return workflow.
 
 ### 4.10 Tax configuration and documents
 
 #### tax_rate
 
-`id UUID PK, code VARCHAR(40) UNIQUE NOT NULL, name VARCHAR(120) NOT NULL, rate NUMERIC(8,5) NOT NULL CHECK >= 0, valid_from DATE NOT NULL, valid_to DATE NULL, is_active BOOLEAN NOT NULL DEFAULT true`
+`id UUID PK, code VARCHAR(40) UNIQUE NOT NULL, name VARCHAR(120) NOT NULL, rate NUMERIC(8,5) NOT NULL CHECK >= 0, valid_from DATE NOT NULL, valid_to DATE NULL, is_active BOOLEAN NOT NULL DEFAULT true`. Store rate as a decimal fraction (for example, 0.07000 for 7%), not as a whole-number percentage. Enforce valid_to >= valid_from and prevent overlapping effective periods for the same tax code.
 
 #### tax_profile
 
@@ -354,7 +405,7 @@ Prefer deriving reports from immutable posted/issued source records. If material
 
 #### sync_inbox
 
-`id UUID PK, device_id UUID FK pos_device NOT NULL, event_id UUID NOT NULL UNIQUE, event_type VARCHAR(80) NOT NULL, schema_version INTEGER NOT NULL, received_at TIMESTAMPTZ NOT NULL, processing_status VARCHAR(20) NOT NULL, result_payload JSONB NULL, error_code VARCHAR(80) NULL`
+`id UUID PK, device_id UUID FK pos_device NOT NULL, event_id UUID NOT NULL UNIQUE, event_type VARCHAR(80) NOT NULL, schema_version INTEGER NOT NULL CHECK > 0, request_hash CHAR(64) NOT NULL, received_at TIMESTAMPTZ NOT NULL, processing_status VARCHAR(20) NOT NULL CHECK IN ('received','processed','rejected'), result_payload JSONB NULL, error_code VARCHAR(80) NULL`
 
 Unique event_id ensures duplicate delivery does not create duplicate business transactions. Store a request hash to detect reuse of an event ID with a different payload.
 
@@ -366,7 +417,7 @@ Unique event_id ensures duplicate delivery does not create duplicate business tr
 
 `id UUID PK, actor_user_id UUID FK app_user NULL, device_id UUID FK pos_device NULL, action VARCHAR(100) NOT NULL, entity_type VARCHAR(80) NOT NULL, entity_id UUID NULL, reason TEXT NULL, before_data JSONB NULL, after_data JSONB NULL, occurred_at TIMESTAMPTZ NOT NULL, request_id UUID NULL`
 
-Restrict access to audit logs and avoid storing secrets or unnecessary personal data in before/after snapshots.
+Restrict access to audit logs and avoid storing secrets or unnecessary personal data in before/after snapshots. Record Manager override approval, approver/cashier IDs, product, quantity before sale, shortage, reason, device, approval mode, and grant ID where applicable.
 
 #### document_sequence
 
@@ -382,6 +433,8 @@ At minimum:
 - Lookup indexes: sale business date/status, sale customer/date, stock movement product/date, tax document issue date/type/status, purchase date/status.
 - Foreign key indexes for high-volume joins and delete/update checks.
 - Check constraints: non-negative amounts, positive quantities, valid decimal places, valid lifecycle states.
+- RBAC seed invariant: only the Manager role receives `inventory.negative_stock.override` by default.
+- Negative-stock override rows require an approver with the override permission; ordinary cashier identity without that permission is insufficient.
 - Partial unique index for one default price list and one primary barcode per product.
 - Enforce only one active business profile and one active branch in v1 through a singleton key or partial unique index.
 - Do not cascade-delete financial, tax, payment, or stock-ledger history.
@@ -401,32 +454,44 @@ Before implementation, approve a calculation test matrix with an accountant/tax 
 
 ## 7. Hybrid/offline data model
 
-SQLite on each POS device should contain:
+IndexedDB in each PWA installation should contain:
 - cached catalogue, units, categories, prices, tax profiles, and business/branch settings;
 - local sale headers/items/payments with UUIDs;
 - local outbox event records and retry metadata;
 - server acknowledgement/document status;
 - local schema migration version.
 
-The POS commits a sale and its outbox event in one local SQLite transaction. The server processes each event in a PostgreSQL transaction and records the inbox event ID atomically with the resulting sale. Repeated delivery returns the prior acknowledgement. The device retains local records until the server confirms durable acceptance.
+The POS commits a sale and its outbox event in one IndexedDB read-write transaction. The server processes each event in a PostgreSQL transaction and records the inbox event ID atomically with the resulting sale. Repeated delivery returns the prior acknowledgement. The device retains local records until the server confirms durable acceptance.
 
 A sale created offline must not automatically be treated as a legally issued tax invoice. Document issuance and numbering policy must be decided separately.
 
-## 8. Open decisions required before SQL migrations
+## Migration implementation sequence
 
-1. POS runtime: browser/PWA only, desktop wrapper (such as Tauri), or both. This selects the supported SQLite implementation.
-2. Negative stock: block checkout, allow with warning, or allow only for designated roles.
-3. Payment methods for v1: cash, bank transfer, QR, card, and whether split tender is required.
-4. Product quantities: integer only or fractional quantities by unit.
-5. Tax workflow: exact document types used by this business, withholding-tax scenarios, and offline document issue policy.
-6. Confirm how customer tax identity and branch information must appear on tax invoices.
+Create SQLx migrations in dependency order after the physical schema review is approved:
+
+1. Business profile, branch profile, users, roles, permissions, refresh tokens, POS devices, and audit log.
+2. Catalogue: categories, units, products, product-unit mapping versions, barcodes, price lists, and prices.
+3. Inventory: stock balances, stock movements, and stock adjustments.
+4. Parties, sales, sale items, payment methods, payments, returns, and refunds.
+5. Purchasing and purchase items, then tax configuration and tax documents.
+6. Synchronization inbox/cursors and document sequences, followed by negative-stock grant/approval constraints that depend on sales and devices.
+
+The exact split may change to resolve foreign-key dependencies, but migrations must remain ordered, additive, and validated against a clean PostgreSQL database. Do not apply production migrations until tax/legal fields and rounding gates are approved.
+
+## 8. Decisions and validation gates before production
+
+1. Final review of all v1 entity relationships and lifecycle constraints before production migrations are applied.
+2. Tax workflow: exact document types, withholding-tax scenarios, statutory numbering, customer tax identity/branch fields, and offline document issue policy.
+3. Monetary and tax rounding policy: approve deterministic calculation rules and test cases with an accountant/tax specialist.
 
 ## 9. Review checklist
 
-- [ ] Confirm all v1 entities and relationships.
-- [ ] Confirm sale/payment/return lifecycle and refund representation.
-- [ ] Confirm stock-negative policy and stock ledger semantics.
+- [x] Confirm configurable product units, multiple purchase/selling units, and direct conversion to one base stock unit; no conversion chains in v1.
+- [x] Confirm core v1 entities and relationships at specification level; tax/legal fields remain subject to specialist review.
+- [x] Confirm v1 payment methods and split tender; refund rows are immutable and linked to original payments. External settlement remains manual.
+- [x] Confirm Role-based negative-stock policy: Manager permission required, per-line approval/reason/audit, and server-side stock recheck.
 - [ ] Confirm monetary precision and rounding rules.
 - [ ] Confirm tax document fields and legal numbering policy.
-- [ ] Confirm POS runtime and SQLite implementation.
-- [ ] Convert this specification into ordered SQLx migrations only after review.
+- [x] Confirm Web PWA runtime and IndexedDB local persistence.
+- [x] Create the first draft of ordered SQLx migrations for business/identity/devices, catalogue, and inventory.
+- [ ] Execute the complete migration chain against a clean PostgreSQL database and verify constraints/rollback strategy.

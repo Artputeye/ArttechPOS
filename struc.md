@@ -1,4 +1,4 @@
-# ArttechPOS Project Structure
+﻿# ArttechPOS Project Structure
 
 > Project root: `D:\@Project\ArttechPOS`  
 > Status: proposed structure; directories and source files are to be created incrementally during implementation.  
@@ -10,92 +10,92 @@ The repository is organized as a small monorepo. The Rust backend is a modular m
 
 ```text
 ArttechPOS/
-├── plan.md
-├── struc.md
-├── README.md
-├── .gitignore
-├── .env.example
-├── docker-compose.yml
-├── rust-toolchain.toml
-│
-├── backend/
-│   ├── Cargo.toml
-│   ├── Cargo.lock
-│   ├── migrations/
-│   ├── src/
-│   │   ├── main.rs
-│   │   ├── lib.rs
-│   │   ├── app.rs
-│   │   ├── config/
-│   │   ├── database/
-│   │   ├── error/
-│   │   ├── middleware/
-│   │   ├── common/
-│   │   └── modules/
-│   │       ├── auth/
-│   │       ├── business/
-│   │       ├── users/
-│   │       ├── devices/
-│   │       ├── catalog/
-│   │       ├── inventory/
-│   │       ├── customers/
-│   │       ├── suppliers/
-│   │       ├── sales/
-│   │       ├── payments/
-│   │       ├── purchases/
-│   │       ├── tax/
-│   │       ├── sync/
-│   │       ├── reports/
-│   │       └── audit/
-│   └── tests/
-│
-├── frontend/
-│   ├── package.json
-│   ├── vite.config.ts
-│   ├── tsconfig.json
-│   ├── index.html
-│   ├── public/
-│   └── src/
-│       ├── app/
-│       ├── routes/
-│       ├── layouts/
-│       ├── components/
-│       ├── features/
-│       │   ├── pos/
-│       │   ├── dashboard/
-│       │   ├── products/
-│       │   ├── inventory/
-│       │   ├── customers/
-│       │   ├── suppliers/
-│       │   ├── sales/
-│       │   ├── purchases/
-│       │   ├── tax/
-│       │   ├── reports/
-│       │   ├── users/
-│       │   └── settings/
-│       ├── services/
-│       │   ├── api/
-│       │   └── sync/
-│       ├── local-db/
-│       ├── state/
-│       ├── hooks/
-│       ├── types/
-│       ├── utils/
-│       └── styles/
-│
-├── docs/
-│   ├── architecture/
-│   ├── decisions/
-│   ├── database/
-│   ├── api/
-│   ├── tax/
-│   ├── sync/
-│   └── operations/
-│
-├── scripts/
-└── docker/
-    ├── postgres/
-    └── backend/
+Γö£ΓöÇΓöÇ plan.md
+Γö£ΓöÇΓöÇ struc.md
+Γö£ΓöÇΓöÇ README.md
+Γö£ΓöÇΓöÇ .gitignore
+Γö£ΓöÇΓöÇ .env.example
+Γö£ΓöÇΓöÇ docker-compose.yml
+Γö£ΓöÇΓöÇ rust-toolchain.toml
+Γöé
+Γö£ΓöÇΓöÇ backend/
+Γöé   Γö£ΓöÇΓöÇ Cargo.toml
+Γöé   Γö£ΓöÇΓöÇ Cargo.lock
+Γöé   Γö£ΓöÇΓöÇ migrations/
+Γöé   Γö£ΓöÇΓöÇ src/
+Γöé   Γöé   Γö£ΓöÇΓöÇ main.rs
+Γöé   Γöé   Γö£ΓöÇΓöÇ lib.rs
+Γöé   Γöé   Γö£ΓöÇΓöÇ app.rs
+Γöé   Γöé   Γö£ΓöÇΓöÇ config/
+Γöé   Γöé   Γö£ΓöÇΓöÇ database/
+Γöé   Γöé   Γö£ΓöÇΓöÇ error/
+Γöé   Γöé   Γö£ΓöÇΓöÇ middleware/
+Γöé   Γöé   Γö£ΓöÇΓöÇ common/
+Γöé   Γöé   ΓööΓöÇΓöÇ modules/
+Γöé   Γöé       Γö£ΓöÇΓöÇ auth/
+Γöé   Γöé       Γö£ΓöÇΓöÇ business/
+Γöé   Γöé       Γö£ΓöÇΓöÇ users/
+Γöé   Γöé       Γö£ΓöÇΓöÇ devices/
+Γöé   Γöé       Γö£ΓöÇΓöÇ catalog/
+Γöé   Γöé       Γö£ΓöÇΓöÇ inventory/
+Γöé   Γöé       Γö£ΓöÇΓöÇ customers/
+Γöé   Γöé       Γö£ΓöÇΓöÇ suppliers/
+Γöé   Γöé       Γö£ΓöÇΓöÇ sales/
+Γöé   Γöé       Γö£ΓöÇΓöÇ payments/
+Γöé   Γöé       Γö£ΓöÇΓöÇ purchases/
+Γöé   Γöé       Γö£ΓöÇΓöÇ tax/
+Γöé   Γöé       Γö£ΓöÇΓöÇ sync/
+Γöé   Γöé       Γö£ΓöÇΓöÇ reports/
+Γöé   Γöé       ΓööΓöÇΓöÇ audit/
+Γöé   ΓööΓöÇΓöÇ tests/
+Γöé
+Γö£ΓöÇΓöÇ frontend/
+Γöé   Γö£ΓöÇΓöÇ package.json
+Γöé   Γö£ΓöÇΓöÇ vite.config.ts
+Γöé   Γö£ΓöÇΓöÇ tsconfig.json
+Γöé   Γö£ΓöÇΓöÇ index.html
+Γöé   Γö£ΓöÇΓöÇ public/
+Γöé   ΓööΓöÇΓöÇ src/
+Γöé       Γö£ΓöÇΓöÇ app/
+Γöé       Γö£ΓöÇΓöÇ routes/
+Γöé       Γö£ΓöÇΓöÇ layouts/
+Γöé       Γö£ΓöÇΓöÇ components/
+Γöé       Γö£ΓöÇΓöÇ features/
+Γöé       Γöé   Γö£ΓöÇΓöÇ pos/
+Γöé       Γöé   Γö£ΓöÇΓöÇ dashboard/
+Γöé       Γöé   Γö£ΓöÇΓöÇ products/
+Γöé       Γöé   Γö£ΓöÇΓöÇ inventory/
+Γöé       Γöé   Γö£ΓöÇΓöÇ customers/
+Γöé       Γöé   Γö£ΓöÇΓöÇ suppliers/
+Γöé       Γöé   Γö£ΓöÇΓöÇ sales/
+Γöé       Γöé   Γö£ΓöÇΓöÇ purchases/
+Γöé       Γöé   Γö£ΓöÇΓöÇ tax/
+Γöé       Γöé   Γö£ΓöÇΓöÇ reports/
+Γöé       Γöé   Γö£ΓöÇΓöÇ users/
+Γöé       Γöé   ΓööΓöÇΓöÇ settings/
+Γöé       Γö£ΓöÇΓöÇ services/
+Γöé       Γöé   Γö£ΓöÇΓöÇ api/
+Γöé       Γöé   ΓööΓöÇΓöÇ sync/
+Γöé       Γö£ΓöÇΓöÇ local-db/
+Γöé       Γö£ΓöÇΓöÇ state/
+Γöé       Γö£ΓöÇΓöÇ hooks/
+Γöé       Γö£ΓöÇΓöÇ types/
+Γöé       Γö£ΓöÇΓöÇ utils/
+Γöé       ΓööΓöÇΓöÇ styles/
+Γöé
+Γö£ΓöÇΓöÇ docs/
+Γöé   Γö£ΓöÇΓöÇ architecture/
+Γöé   Γö£ΓöÇΓöÇ decisions/
+Γöé   Γö£ΓöÇΓöÇ database/
+Γöé   Γö£ΓöÇΓöÇ api/
+Γöé   Γö£ΓöÇΓöÇ tax/
+Γöé   Γö£ΓöÇΓöÇ sync/
+Γöé   ΓööΓöÇΓöÇ operations/
+Γöé
+Γö£ΓöÇΓöÇ scripts/
+ΓööΓöÇΓöÇ docker/
+    Γö£ΓöÇΓöÇ postgres/
+    ΓööΓöÇΓöÇ backend/
 ```
 
 ## 2. Backend Responsibilities
@@ -117,13 +117,13 @@ Each business module owns its domain-specific logic. Use only the subfolders nee
 
 ```text
 modules/<module>/
-├── mod.rs
-├── routes.rs       # HTTP endpoints and request/response mapping
-├── dto.rs          # API input/output types
-├── models.rs       # database/domain representations where appropriate
-├── repository.rs   # SQLx queries
-├── service.rs      # use cases and transaction orchestration
-└── tests.rs        # focused module tests (or use backend/tests)
+Γö£ΓöÇΓöÇ mod.rs
+Γö£ΓöÇΓöÇ routes.rs       # HTTP endpoints and request/response mapping
+Γö£ΓöÇΓöÇ dto.rs          # API input/output types
+Γö£ΓöÇΓöÇ models.rs       # database/domain representations where appropriate
+Γö£ΓöÇΓöÇ repository.rs   # SQLx queries
+Γö£ΓöÇΓöÇ service.rs      # use cases and transaction orchestration
+ΓööΓöÇΓöÇ tests.rs        # focused module tests (or use backend/tests)
 ```
 
 Module responsibilities:
@@ -181,18 +181,18 @@ Use sequential SQLx migrations under `backend/migrations/`, for example:
 
 ```text
 backend/migrations/
-├── 0001_create_business_and_branch.sql
-├── 0002_create_identity_and_access.sql
-├── 0003_create_devices.sql
-├── 0004_create_catalog.sql
-├── 0005_create_inventory.sql
-├── 0006_create_parties.sql
-├── 0007_create_sales_and_payments.sql
-├── 0008_create_purchases.sql
-├── 0009_create_tax_configuration.sql
-├── 0010_create_tax_documents.sql
-├── 0011_create_sync_and_idempotency.sql
-└── 0012_create_audit_and_sequences.sql
+Γö£ΓöÇΓöÇ 0001_create_business_and_branch.sql
+Γö£ΓöÇΓöÇ 0002_create_identity_and_access.sql
+Γö£ΓöÇΓöÇ 0003_create_devices.sql
+Γö£ΓöÇΓöÇ 0004_create_catalog.sql
+Γö£ΓöÇΓöÇ 0005_create_inventory.sql
+Γö£ΓöÇΓöÇ 0006_create_parties.sql
+Γö£ΓöÇΓöÇ 0007_create_sales_and_payments.sql
+Γö£ΓöÇΓöÇ 0008_create_purchases.sql
+Γö£ΓöÇΓöÇ 0009_create_tax_configuration.sql
+Γö£ΓöÇΓöÇ 0010_create_tax_documents.sql
+Γö£ΓöÇΓöÇ 0011_create_sync_and_idempotency.sql
+ΓööΓöÇΓöÇ 0012_create_audit_and_sequences.sql
 ```
 
 Migration names are proposals; split or reorder them as dependencies become clear. Never edit a migration already applied to a shared/production database; add a new migration.
@@ -230,13 +230,13 @@ Migration names are proposals; split or reorder them as dependencies become clea
 
 Each POS installation owns its own local SQLite database. Suggested local table groups:
 
-- `local_settings` — device configuration and last successful sync metadata.
-- `cached_products`, `cached_categories`, `cached_units`, `cached_prices`, `cached_tax_profiles` — downloaded reference data.
-- `local_sales`, `local_sale_items`, `local_payments` — durable local checkout records.
-- `local_outbox` — pending events to upload.
-- `local_inbox` — downloaded event IDs or acknowledgements where useful.
-- `local_document_status` — local/server document state and assigned document numbers.
-- `local_sync_errors` — actionable sync failure details.
+- `local_settings` ΓÇö device configuration and last successful sync metadata.
+- `cached_products`, `cached_categories`, `cached_units`, `cached_prices`, `cached_tax_profiles` ΓÇö downloaded reference data.
+- `local_sales`, `local_sale_items`, `local_payments` ΓÇö durable local checkout records.
+- `local_outbox` ΓÇö pending events to upload.
+- `local_inbox` ΓÇö downloaded event IDs or acknowledgements where useful.
+- `local_document_status` ΓÇö local/server document state and assigned document numbers.
+- `local_sync_errors` ΓÇö actionable sync failure details.
 
 Local schema must include migration/version tracking. Keep device-local records addressable by UUID. Never use a local autoincrement integer as a cross-device identity.
 
@@ -301,3 +301,18 @@ This is a conceptual ERD. The detailed physical schema, exact nullability, index
 - Update this file when folders, module ownership, database boundaries, or naming conventions change.
 - Keep significant architectural changes as short Architecture Decision Records under `docs/decisions/`.
 - Do not mark a phase Done until its acceptance criteria and relevant tests pass.
+
+
+## Backend identity and access modules
+
+- backend/src/app/auth.rs: login, refresh, logout, current-user endpoint, JWT and password helpers.
+- backend/src/app/authz.rs: database-backed permission enforcement helper.
+- backend/src/bin/bootstrap_manager.rs: one-time initial Manager account provisioning.
+- backend/migrations/20261207000100_harden_refresh_sessions.sql: refresh-session family metadata.
+
+## Implemented foundations
+
+- frontend/: React 19, TypeScript, Vite, Tailwind CSS 4, i18next/react-i18next, English/Thai resources and locale formatters.
+- backend/: Rust workspace with Axum API, config, health endpoints, SQLx migration runner, and PostgreSQL migrations.
+- docs/decisions/: accepted architecture decisions; docs/diagnostics/: Serena background command and MCP diagnostics.
+- scripts/database/: isolated database migration and authentication validation helpers.

@@ -1,9 +1,9 @@
-# ArttechPOS Project Plan
+﻿# ArttechPOS Project Plan
 
 > Project root: `D:\@Project\ArttechPOS`  
 > Document purpose: source of truth for scope, architecture decisions, milestones, and implementation progress.  
 > Last updated: 2026-12-04  
-> Overall status: **Planning** — no application source code or database migrations have been created yet.
+> Overall status: **Planning** ΓÇö no application source code or database migrations have been created yet.
 
 ## 1. Product Goal
 
@@ -67,11 +67,11 @@ The single-branch/single-stock design should avoid unnecessary branch and wareho
 
 ### Logical components
 
-1. **POS Frontend** — React application for checkout and back-office screens.
-2. **Local POS data layer** — SQLite database, local catalogue cache, transaction store, and sync outbox/inbox.
-3. **Rust API** — Axum routes, application services, domain rules, repositories, authentication, and synchronization endpoints.
-4. **PostgreSQL** — central source of truth for accepted sales, inventory ledger, customers, products, payments, and tax documents.
-5. **Optional infrastructure** — Redis only when a concrete cache, rate-limit, or background-job need exists. It is not a v1 prerequisite.
+1. **POS Frontend** ΓÇö React application for checkout and back-office screens.
+2. **Local POS data layer** ΓÇö SQLite database, local catalogue cache, transaction store, and sync outbox/inbox.
+3. **Rust API** ΓÇö Axum routes, application services, domain rules, repositories, authentication, and synchronization endpoints.
+4. **PostgreSQL** ΓÇö central source of truth for accepted sales, inventory ledger, customers, products, payments, and tax documents.
+5. **Optional infrastructure** ΓÇö Redis only when a concrete cache, rate-limit, or background-job need exists. It is not a v1 prerequisite.
 
 ### Data ownership
 
@@ -127,20 +127,20 @@ The exact tax-document subtype and required fields must be checked against curre
 
 ## 6. Proposed API Boundaries
 
-- `/api/v1/auth` — login, refresh, logout, current user.
-- `/api/v1/business` — business and branch profile.
-- `/api/v1/users` — users, roles, permissions.
-- `/api/v1/devices` — device registration and status.
-- `/api/v1/catalog` — categories, products, barcodes, prices, units.
-- `/api/v1/inventory` — balances, receipts, adjustments, movement history.
+- `/api/v1/auth` ΓÇö login, refresh, logout, current user.
+- `/api/v1/business` ΓÇö business and branch profile.
+- `/api/v1/users` ΓÇö users, roles, permissions.
+- `/api/v1/devices` ΓÇö device registration and status.
+- `/api/v1/catalog` ΓÇö categories, products, barcodes, prices, units.
+- `/api/v1/inventory` ΓÇö balances, receipts, adjustments, movement history.
 - `/api/v1/customers` and `/api/v1/suppliers`.
-- `/api/v1/sales` — checkout, sale details, voids, returns.
-- `/api/v1/payments` — payment methods and payment records.
-- `/api/v1/purchases` — purchasing and purchase tax data.
-- `/api/v1/tax` — tax configuration, documents, and reports.
-- `/api/v1/sync` — catalogue pull, event push, acknowledgements, cursor.
-- `/api/v1/reports` — sales, stock, and tax reports.
-- `/api/v1/audit` — authorized audit queries.
+- `/api/v1/sales` ΓÇö checkout, sale details, voids, returns.
+- `/api/v1/payments` ΓÇö payment methods and payment records.
+- `/api/v1/purchases` ΓÇö purchasing and purchase tax data.
+- `/api/v1/tax` ΓÇö tax configuration, documents, and reports.
+- `/api/v1/sync` ΓÇö catalogue pull, event push, acknowledgements, cursor.
+- `/api/v1/reports` ΓÇö sales, stock, and tax reports.
+- `/api/v1/audit` ΓÇö authorized audit queries.
 
 ## 7. Implementation Roadmap
 
@@ -189,8 +189,31 @@ Statuses: **Not started**, **In progress**, **Blocked**, **Done**. Update this p
 
 ## 11. Progress Log
 
-- 2026-12-04 — Confirmed hybrid mode, single business, single branch, simple shared stock, full tax scope, and tax-reporting (not General Ledger) accounting scope.
-- 2026-12-04 — Created initial project plan and proposed structure documentation. Implementation has not started.
+- 2026-12-04 ΓÇö Confirmed hybrid mode, single business, single branch, simple shared stock, full tax scope, and tax-reporting (not General Ledger) accounting scope.
+- 2026-12-04 ΓÇö Created initial project plan and proposed structure documentation. Implementation has not started.
  
 - 2026-12-04 - Added README, Git ignore rules, and proposed physical database schema specification at docs/database/schema.md. 
 - 2026-12-04 - Next gate: review the physical schema and resolve open decisions before generating SQLx migrations. 
+
+
+## Authentication & RBAC foundation (2026-12-07)
+
+- [x] Add Argon2id password hashing and one-time initial Manager bootstrap command.
+- [x] Add short-lived JWT access tokens and hashed opaque refresh tokens.
+- [x] Add login, refresh, logout and current-user API routes.
+- [x] Add database-backed role/permission lookup helper.
+- [x] Add refresh-session family metadata migration.
+- [ ] Add refresh-token family reuse detection and session revocation.
+- [ ] Add login throttling, password change/reset and account administration.
+- [ ] Integrate authentication with the PWA and add API integration tests.
+
+## Confirmed product and technical decisions
+
+- Operating model: hybrid online/offline Web PWA; single business, single branch, one shared stock pool.
+- Backend: Rust + Axum + Tokio + SQLx modular monolith; PostgreSQL central database; OpenAPI/Utoipa planned.
+- Frontend: React + TypeScript + Vite + Tailwind CSS; English default with English/Thai switching.
+- Browser-local persistence: IndexedDB; offline sale and sync outbox must commit atomically. Service Worker caches app shell/static assets only.
+- Tax: full tax documents and reporting; General Ledger is outside v1. Currency: THB; business timezone: Asia/Bangkok.
+- Stock: simple shared stock. Only Manager may override negative-stock prevention.
+- Product units: configurable catalogue; each product has one base unit and direct product-specific purchase/sale conversion factors. Posted transaction unit/conversion snapshots remain immutable.
+- Payment methods are configurable; split tender is supported; confirmed sale requires tender total equal to grand total. External settlements are manually confirmed in v1.
