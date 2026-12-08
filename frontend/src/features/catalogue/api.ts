@@ -1,0 +1,42 @@
+import { AuthApiError } from '../../auth/api'
+
+export interface CategoryRecord { id: string; parent_id: string | null; code: string | null; name: string; is_active: boolean }
+export interface UnitRecord { id: string; code: string; name: string; decimal_places: number; is_active: boolean; sort_order: number }
+export interface ProductRecord {
+  id: string; category_id: string | null; sku: string; name: string; description: string | null;
+  product_type: string; base_unit_id: string; base_unit_code: string; base_unit_name: string;
+  cost_price: string; track_stock: boolean; is_active: boolean; quantity_on_hand: string;
+}
+export interface ProductUnitRecord {
+  id: string; unit_id: string; unit_code: string; unit_name: string; decimal_places: number;
+  conversion_factor: string; can_purchase: boolean; can_sell: boolean; is_base_unit: boolean;
+}
+export interface ProductInput {
+  category_id: string | null; sku: string; name: string; description: string | null;
+  product_type: 'stock'; base_unit_id: string; cost_price: string; base_price: string;
+  track_stock: true; barcode: string | null;
+  units: Array<{ unit_id: string; conversion_factor: string; can_purchase: boolean; can_sell: boolean; price: string | null }>
+}
+
+async function request<T>(token: string, path: string, method = 'GET', body?: unknown): Promise<T> {
+  const response = await fetch('/api/v1/catalogue' + path, {
+    method, credentials: 'same-origin',
+    headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  })
+  if (!response.ok) {
+    let message = 'Request failed'
+    try { const error = await response.json() as { message?: string }; if (error.message) message = error.message } catch { /* generic fallback */ }
+    throw new AuthApiError(message, response.status)
+  }
+  return await response.json() as T
+}
+export const loadCategories = (token: string) => request<CategoryRecord[]>(token, '/categories')
+export const loadUnits = (token: string) => request<UnitRecord[]>(token, '/units')
+export const loadProducts = (token: string) => request<ProductRecord[]>(token, '/products')
+export const loadProductUnits = (token: string, productId: string) => request<ProductUnitRecord[]>(token, '/products/' + encodeURIComponent(productId) + '/units')
+export const createCategory = (token: string, body: { code: string | null; name: string; parent_id: string | null }) =>
+  request<CategoryRecord>(token, '/categories', 'POST', body)
+export const createUnit = (token: string, body: { code: string; name: string; decimal_places: number; sort_order: number }) =>
+  request<UnitRecord>(token, '/units', 'POST', body)
+export const createProduct = (token: string, body: ProductInput) => request<ProductRecord>(token, '/products', 'POST', body)

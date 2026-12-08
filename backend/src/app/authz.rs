@@ -25,6 +25,7 @@ pub async fn require_permission(
             WHERE ur.user_id = $1
               AND p.code = $2
               AND u.is_active = TRUE
+              AND u.password_reset_required = FALSE
         )",
     )
     .bind(user_id)

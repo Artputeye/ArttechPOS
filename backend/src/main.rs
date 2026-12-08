@@ -31,10 +31,14 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("failed to bind {}:{}", app.host, app.port))?;
 
     tracing::info!(host = %app.host, port = app.port, "ArttechPOS API listening");
-    axum::serve(listener, app.router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("API server failed")?;
+    axum::serve(
+        listener,
+        app.router
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("API server failed")?;
 
     Ok(())
 }

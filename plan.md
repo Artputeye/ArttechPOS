@@ -1,9 +1,9 @@
-﻿# ArttechPOS Project Plan
+# ArttechPOS Project Plan
 
 > Project root: `D:\@Project\ArttechPOS`  
 > Document purpose: source of truth for scope, architecture decisions, milestones, and implementation progress.  
-> Last updated: 2026-12-04  
-> Overall status: **Planning** ΓÇö no application source code or database migrations have been created yet.
+> Last updated: 2026-12-07
+> Overall status: **In progress** - PostgreSQL schema, Rust API foundation, authentication, PWA session integration, and PostgreSQL API integration tests are implemented and validated.
 
 ## 1. Product Goal
 
@@ -22,7 +22,7 @@ Build a reliable Point of Sale (POS) system for one business and one branch. The
 | Accounting scope | Tax reports; no General Ledger in v1 |
 | Backend | Rust, Axum, Tokio |
 | Central database | PostgreSQL |
-| POS local database | SQLite per POS device |
+| POS local database | IndexedDB per browser/device |
 | Frontend | React, TypeScript, Vite |
 | UI styling | Tailwind CSS |
 | Database access | SQLx with checked migrations |
@@ -32,7 +32,7 @@ Build a reliable Point of Sale (POS) system for one business and one branch. The
 
 ### Architectural direction
 
-Use a **Modular Monolith** for the Rust API, with clear module boundaries and one deployable backend. Use a **Local-first Hybrid POS**: each POS device commits sales to its local SQLite database first, then synchronizes to PostgreSQL through authenticated APIs.
+Use a **Modular Monolith** for the Rust API, with clear module boundaries and one deployable backend. Use a **Local-first Hybrid POS**: each POS device commits sales to its browser-local IndexedDB database first, then synchronizes to PostgreSQL through authenticated APIs.
 
 The single-branch/single-stock design should avoid unnecessary branch and warehouse workflows in v1. Keep a business profile and branch identity in configuration and relevant records so future expansion does not require redesigning every transaction.
 
@@ -47,7 +47,7 @@ The single-branch/single-stock design should avoid unnecessary branch and wareho
 - Stock receipts, adjustments, and immutable stock movement history.
 - POS cart, checkout, sales, payments, void/return workflow.
 - Customers and suppliers.
-- Local SQLite persistence and offline sales queue.
+- Browser-local IndexedDB persistence and offline sales queue.
 - Idempotent synchronization between POS devices and central API.
 - VAT configuration, tax-inclusive/exclusive pricing, tax calculation snapshots.
 - Receipts, abbreviated tax invoices, full tax invoices, credit notes, and debit notes as applicable to the business workflow.
@@ -68,7 +68,7 @@ The single-branch/single-stock design should avoid unnecessary branch and wareho
 ### Logical components
 
 1. **POS Frontend** ΓÇö React application for checkout and back-office screens.
-2. **Local POS data layer** ΓÇö SQLite database, local catalogue cache, transaction store, and sync outbox/inbox.
+2. **Local POS data layer** ΓÇö IndexedDB database, local catalogue cache, transaction store, and sync outbox/inbox.
 3. **Rust API** ΓÇö Axum routes, application services, domain rules, repositories, authentication, and synchronization endpoints.
 4. **PostgreSQL** ΓÇö central source of truth for accepted sales, inventory ledger, customers, products, payments, and tax documents.
 5. **Optional infrastructure** ΓÇö Redis only when a concrete cache, rate-limit, or background-job need exists. It is not a v1 prerequisite.
@@ -95,7 +95,7 @@ The single-branch/single-stock design should avoid unnecessary branch and wareho
 
 ## 5. Database Design Principles
 
-- PostgreSQL is the central database; SQLite is a device-local operational database.
+- PostgreSQL is the central database; IndexedDB is the browser-local operational database.
 - Use UUID primary keys for records that cross the synchronization boundary.
 - Use `NUMERIC(18,2)` or a more precise explicitly chosen scale for money; never use floating-point types for currency or tax calculations.
 - Store quantities using a suitable `NUMERIC` scale to support fractional units where required.
@@ -149,12 +149,12 @@ Statuses: **Not started**, **In progress**, **Blocked**, **Done**. Update this p
 | Phase | Deliverables | Acceptance criteria | Status |
 |---|---|---|---|
 | 0. Planning & specification | This plan, project structure, ERD, schema specification, API conventions, ADRs | Decisions and scope reviewed; no unresolved schema-critical questions | In progress |
-| 1. Foundation | Rust workspace, Axum bootstrap, config, tracing, health endpoint, Docker Compose, PostgreSQL, SQLx migrations, React/Vite shell | Backend and frontend start locally; health check works; database migration runs from clean state | Not started |
-| 2. Identity & business setup | Business/branch profile, users, roles, permissions, refresh-token lifecycle, device registration | Authorized and unauthorized API tests pass; initial manager account can be provisioned securely | Not started |
-| 3. Catalogue & inventory | Categories, units, products, barcode, prices, stock receipts, adjustments, stock ledger | Stock balance is reproducible from movements; validation and audit tests pass | Not started |
-| 4. Sales & payments | POS checkout, sale items, discounts, payment methods, split payments, returns/voids | Sale totals reconcile; duplicate checkout requests cannot create duplicate sales | Not started |
-| 5. Hybrid offline & sync | SQLite schema, local transaction commit, outbox/inbox, retries, conflict handling, catalogue sync | POS can record offline sale, restart, reconnect, sync once, and reconcile with server | Not started |
-| 6. Tax & documents | Tax engine, tax snapshots, receipts, tax invoices, credit/debit notes, purchase/sales tax reports | Calculation test matrix passes; issued documents are immutable and auditable | Not started |
+| 1. Foundation | Rust workspace, Axum bootstrap, config, tracing, health endpoint, Docker Compose, PostgreSQL, SQLx migrations, React/Vite shell | Backend and frontend start locally; health check works; database migration runs from clean state | Done |
+| 2. Identity & business setup | Business/branch profile, users, roles, permissions, refresh-token lifecycle, device registration | Authorized and unauthorized API tests pass; initial manager account can be provisioned securely | In progress |
+| 3. Catalogue & inventory | Categories, units, products, barcode, prices, stock receipts, adjustments, stock ledger | Stock balance is reproducible from movements; validation and audit tests pass | In progress - core catalogue and stock posting implemented; product maintenance UI enhancements remain |
+| 4. Sales & payments | POS checkout, sale items, discounts, payment methods, split payments, returns/voids | Sale totals reconcile; duplicate checkout requests cannot create duplicate sales | In progress - checkout, split tender, idempotency, immutable receipt detail, printing, Manager void/refund and stock reversal are implemented; discounts remain |
+| 5. Hybrid offline & sync | IndexedDB schema, local transaction commit, outbox/inbox, retries, conflict handling, catalogue sync | POS can record offline sale, restart, reconnect, sync once, and reconcile with server | In progress - Manager device enrollment/revocation, P-256 device proof and server-signed 24-hour catalogue snapshots are implemented; secure offline reauthentication and sale sync/reconciliation remain gated |
+| 6. Tax & documents | Tax engine, tax snapshots, receipts, tax invoices, credit/debit notes, purchase/sales tax reports | Calculation test matrix passes; issued documents are immutable and auditable | In progress - immutable non-VAT baseline, receipt printing and Manager tax-version administration are implemented; VAT engine/documents/reports remain gated until VAT registration |
 | 7. Reports & production hardening | Reports, audit review, backups, restore drill, security tests, load tests, deployment guide | Restore verified; critical workflows tested; production checklist signed off | Not started |
 
 ## 8. Testing Strategy
@@ -162,7 +162,7 @@ Statuses: **Not started**, **In progress**, **Blocked**, **Done**. Update this p
 - Unit tests for domain rules, rounding, discounts, VAT modes, and document state transitions.
 - Integration tests against PostgreSQL for repositories, constraints, and migrations.
 - API tests for authentication, authorization, idempotency, and validation.
-- SQLite tests for offline transaction durability and schema compatibility.
+- IndexedDB tests for offline transaction durability and schema compatibility.
 - Sync tests for duplicate delivery, out-of-order delivery, retry, interrupted upload, and conflict reporting.
 - End-to-end tests for checkout, payment, return, and tax-document workflows.
 - Backup/restore test before any production activation.
@@ -203,9 +203,18 @@ Statuses: **Not started**, **In progress**, **Blocked**, **Done**. Update this p
 - [x] Add login, refresh, logout and current-user API routes.
 - [x] Add database-backed role/permission lookup helper.
 - [x] Add refresh-session family metadata migration.
-- [ ] Add refresh-token family reuse detection and session revocation.
-- [ ] Add login throttling, password change/reset and account administration.
-- [ ] Integrate authentication with the PWA and add API integration tests.
+- [x] Detect refresh-token reuse and revoke the full session family.
+- [x] Set refresh tokens only as scoped HttpOnly cookies; require same-origin Origin/Host validation and request marker for refresh/logout.
+- [x] Integrate the PWA login screen, in-memory access-token session, automatic refresh and authenticated workspace shell.
+- [x] Add English/Thai authentication strings and a same-origin Vite API proxy.
+- [x] Add PostgreSQL-backed login throttling: 5 attempts per account and 30 per client IP per 15-minute window; 15-minute lockout and Retry-After response.
+- [x] Add trusted reverse-proxy IP resolution using an explicit IP/CIDR allowlist; ignore forwarded headers from untrusted peers and safely fall back on malformed chains.
+- [x] Add self-service password change and Manager-assisted password reset with session revocation, forced reset flag, permission check, and audit trail.
+- [x] Add per-user auth_version checks so password changes/resets immediately invalidate existing access tokens.
+- [ ] Add user account administration (list/create/activate/deactivate and controlled role assignment).
+- [x] Add PostgreSQL API integration tests for login, password change/reset, forced-reset authorization gate, refresh rotation/reuse, logout, current-user lookup, CSRF/origin checks, and database-backed RBAC.
+- [x] Add Playwright browser tests for login failure, English/Thai switching, successful login, forced password reset/change, HttpOnly refresh-cookie persistence after reload, and logout.
+- [ ] Build protected business-module routes and offline device/session authorization.
 
 ## Confirmed product and technical decisions
 
@@ -217,3 +226,121 @@ Statuses: **Not started**, **In progress**, **Blocked**, **Done**. Update this p
 - Stock: simple shared stock. Only Manager may override negative-stock prevention.
 - Product units: configurable catalogue; each product has one base unit and direct product-specific purchase/sale conversion factors. Posted transaction unit/conversion snapshots remain immutable.
 - Payment methods are configurable; split tender is supported; confirmed sale requires tender total equal to grand total. External settlements are manually confirmed in v1.
+
+- 2026-12-07 - Added PostgreSQL-backed authentication/RBAC integration coverage; 8 Rust tests pass against arttechpos_migration_clean_test. Rust format check and Clippy with warnings denied also pass.
+
+- 2026-12-07 - Added Playwright Chromium browser tests for the PWA authentication flow; 3 tests passed with no failures, flaky tests, or skips. Build and lint also pass.
+
+- 2026-12-07 - Added persistent PostgreSQL login throttling by normalized account identifier and TCP peer IP. Account/IP thresholds and lockout windows are configurable; hashed keys only are stored. Clean test DB migration and 9 Rust tests (including account and IP throttling) pass.
+
+
+- 2026-12-07 - Added trusted reverse-proxy IP allowlisting for login throttling. X-Forwarded-For is parsed only from configured proxy peers, traversed right-to-left, bounded to 16 hops/2 KiB, and falls back to the TCP peer for malformed input. Added IPv4/IPv6 and spoofing tests.
+
+- 2026-12-07 - Added self-service password change and Manager-assisted password reset. Both revoke all active refresh sessions; Manager reset requires users.password.reset and an audit reason, sets password_reset_required, and the PWA now exposes an English/Thai password-change form.
+- 2026-12-07 - Added per-user auth_version to access tokens. Authenticated API requests compare token version with PostgreSQL; self-service password changes and Manager resets increment the version and revoke refresh sessions atomically. Integration coverage verifies immediate invalidation of old access tokens.
+
+
+### User Account Administration (done)
+
+- Manager-only staff listing, account creation, activation/deactivation, role assignment, and password reset UI/API.
+- Only built-in Manager and Cashier roles are assignable in v1; newly created users must change their temporary password.
+- Account status and role changes invalidate access tokens and refresh sessions; audit records are written transactionally.
+- Prevent self-deactivation and removal/deactivation of the last active Manager.
+- Validate migration and authorization behavior against the isolated arttechpos_migration_clean_test database; do not run this migration against production.
+
+## Business & Branch Setup (2026-12-07)
+
+- [x] Add Manager-only business profile read/update API at GET/PUT /api/v1/business.
+- [x] Add business identity fields: legal/trading name, Thai 13-digit tax ID, optional head-office code, registered address, contact details, VAT registration state, and THB base currency.
+- [x] Add the single active branch identity, branch code, head-office flag, address and contacts.
+- [x] Save the business and branch together in one database transaction; initial setup cannot leave only one side created.
+- [x] Record before/after snapshots for both entities in the immutable audit log.
+- [x] Enforce business.read/business.update permissions on the API; assign them only to Manager.
+- [x] Validate required fields, Thai tax-ID length/format, email format, and field lengths.
+- [x] Validate migration and API behavior on arttechpos_migration_clean_test; do not modify production data.
+- [ ] Confirm the real legal name, tax ID, VAT registration status, address, and branch code with the business owner before entering operational data.
+- [ ] Device registration remains in Identity & Business Setup before the phase can be considered fully complete.
+
+VAT rate, tax-inclusive/exclusive pricing, tax invoice formats and document sequences remain in the Tax Configuration phase; this screen stores identity and VAT registration state only.
+
+## Catalogue & Inventory (in progress)
+- [x] Add Manager-only catalogue and inventory permissions; grant Cashier read-only catalogue and stock access.
+- [x] Add authenticated category and configurable unit list/create/update API.
+- [x] Add product creation/list API with one base unit, direct product-specific unit conversions, optional primary barcode, and retail unit prices.
+- [x] Add atomic stock receipt and adjustment workflows with base-unit movement snapshots and posted-document immutability.
+- [x] Add English/Thai catalogue and inventory screens for categories, configurable units, products, receiving, adjustments, balances and movements.
+- [x] Apply and verify migrations 007-009 on arttechpos_migration_clean_test; confirm 13/13 migrations, RBAC grants and nine immutable-history triggers.
+- Rules: no conversion chains; never silently round quantities; conversion factors are product-specific; posted movement history is immutable.
+
+## Sales & POS Checkout (in progress)
+
+- [x] Add POS sale, sale-item and payment tables with immutable posted records and a daily sequence-backed receipt number.
+- [x] Add authenticated product search by name, SKU and barcode, including sellable product-unit prices and current base-unit stock.
+- [x] Add atomic checkout with unit-conversion snapshots, base-unit stock deduction, stock movement and audit records.
+- [x] Enforce Manager-only negative-stock override; Cashier can complete ordinary sales but cannot sell beyond available stock.
+- [x] Support Cash, Bank Transfer, PromptPay QR, Credit/Debit Card and E-wallet, including split tender and cash received/change.
+- [x] Protect checkout retries with an idempotency key and a database transaction lock.
+- [x] Add English/Thai POS terminal UI with product search, cart, quantity entry, split payment and recent sales.
+- [x] Apply and verify migration 009 on arttechpos_migration_clean_test; confirm 13/13 migrations, 14 permissions, 27 application tables, 9 immutable-history triggers and clean test fixtures.
+- [x] Validate mixed-unit checkout (one case of 24 plus two bottles), cash change, split tender, idempotent retry, Cashier sale and Manager-only overselling in the PostgreSQL integration test.
+- [x] Verify the complete Playwright browser suite (6/6), including split-tender checkout and recent-sales refresh.
+- [ ] Add discounts and tax calculation after Tax Configuration is designed and approved.
+- [x] Add Manager-only void/refund/return workflows with compensating stock/payment records; never mutate posted sale history.
+- [x] Add receipt detail retrieval, immutable business/branch/cashier snapshots and printable non-VAT receipt.
+- [x] Add Dexie IndexedDB stores for user-scoped catalogue cache, offline sale records, outbox and metadata; sale and outbox writes use one atomic transaction.
+- [x] Add a 24-hour maximum cached-catalogue freshness window and a Service Worker that caches only the app shell/static assets, never API or health responses.
+- [x] Add authenticated POST /api/v1/sync/sales using the shared server checkout workflow; bind new checkout idempotency keys to a SHA-256 request fingerprint and reject changed-payload reuse.
+- [x] Validate migrations 018-019 on arttechpos_migration_clean_test (19/19; 33 application tables, 18 permissions), Rust tests (22/22, including PostgreSQL device/snapshot integration), formatting, Clippy with warnings denied, frontend typecheck/lint/build and Playwright E2E (7/7).
+- [x] Implement Manager-controlled POS device enrollment/revocation, staff assignment, non-extractable browser P-256 key storage, two-minute one-time challenge proof and server-signed user/device-bound catalogue snapshots with a 24-hour expiry.
+- [x] Store the signed snapshot and catalogue atomically in Dexie using a user-scoped compound key; reject cache use after server expiry or detected local clock rollback.
+- [x] Add authenticated POST /api/v1/offline/snapshots/verify to validate snapshot HMAC, exact serialized-payload hash, issue timestamps, 24-hour expiry, user/device binding and current device revocation state against PostgreSQL; the snapshot panel calls this endpoint before persisting a newly issued snapshot.
+- [ ] Integrate the same verifier into the future offline sale-ingestion transaction; the current verification endpoint is online-only and does not accept sales.
+- [x] Create a separate empty disposable PostgreSQL database, arttechpos_offline_verify_test, owned by arttechpos; apply all 19 SQLx migrations from an empty state and run the PostgreSQL-backed integration scenario against this database without changing arttechpos_migration_clean_test.
+- [ ] Implement secure offline cashier reauthentication using a user-verification-capable authenticator; do not store passwords, password-equivalent verifiers, access tokens or refresh tokens in IndexedDB.
+- [ ] Implement retry/backoff coordinator, server acknowledgements, device-scoped inbox/outbox and reconciliation tests.
+- Limitation: offline checkout remains disabled. Cached prices are display-only; the server remains authoritative for online checkout. Offline Manager oversell is not permitted without a signed Manager grant bound to an enrolled device.
+- Limitation: current checkout is online-only. Tax status is not_registered and no VAT is charged; checkout rejects VAT-registered or inconsistent settings until the VAT workflow is implemented.
+## Tax Configuration baseline (2026-12-08)
+
+- [x] Record the explicitly confirmed current state: the business is not VAT registered.
+- [x] Add an append-only, versioned tax configuration baseline with VAT status not_registered and calculation mode not_applicable.
+- [x] Ensure each newly posted POS sale snapshots the active tax-registration status; current sales store zero tax and do not calculate or collect VAT.
+- [x] Add receipt detail retrieval and a printable receipt clearly labeled as a receipt, not a tax invoice.
+- [x] Add Manager-controlled append-only tax configuration versioning, audit reason and synchronized business VAT status. Changes are immediate; backdated/scheduled changes are rejected. VAT activation blocks checkout until the VAT engine is ready.
+- [ ] Validate legal name, tax ID, branch address and receipt numbering against actual business records before production use.
+- [ ] Review Thai receipt/tax-document requirements with a qualified tax professional before production activation.
+
+The current implementation does not issue a VAT tax invoice, abbreviated tax invoice, debit note or credit note. It records non-VAT sales and prints a receipt only. Tax configuration history is append-only; future VAT activation creates a new version and blocks checkout until VAT calculations and compliant documents are implemented.
+
+### Receipt, return and tax administration implementation (2026-12-08)
+
+- [x] Add immutable checkout snapshots for business legal/trade name, tax ID, address, branch and cashier identity.
+- [x] Add receipt detail API and print layout with a clear non-VAT receipt notice; old sales without snapshots are not retroactively populated from current identity.
+- [x] Add Manager-only full void and partial/full item refund with reason, tender method, idempotency, quantity/precision checks, immutable adjustment records and compensating stock movements.
+- [x] Derive recent-sale state from adjustment history without changing immutable posted sale headers.
+- [x] Add Manager-only tax status view/change, append-only versioning, audit reason and protection against retroactive/scheduled effective dates.
+- [ ] Validate the actual registered business identity, branch details and receipt numbering before production use.
+- [ ] Have a qualified Thai tax professional review the receipt format and business-specific receipt obligations before production activation.
+- [ ] Implement VAT rates, inclusive/exclusive calculation, compliant tax invoices, credit/debit notes and tax reports only after VAT registration is confirmed.
+- 2026-12-08 - Added online server-side signed-snapshot verification. The endpoint checks HMAC, persisted payload hash and issue timestamps, exact 24-hour expiry, authenticated user/device binding and current revocation state. The PWA verifies the envelope before writing it to IndexedDB. This is not an offline sale-ingestion endpoint; offline checkout remains disabled.
+- 2026-12-08 - Created isolated arttechpos_offline_verify_test using the verified local PostgreSQL admin credential and app role ownership. Applied 19/19 migrations; schema contains 33 application tables. PostgreSQL integration passed (23/23 Rust tests, including snapshot issue/verify, tamper rejection and post-revocation rejection); fixture cleanup verified zero POS devices and zero snapshot issue rows. Existing arttechpos_migration_clean_test and production data were not modified.
+
+## Phase 5 - Secure offline cashier reauthentication update (2026-12-08)
+
+Completed foundation:
+- Added webauthn-rs 0.6.2 server-side passkey registration with required user verification.
+- Registration requires the current password again plus a one-time P-256 signature from the enrolled browser device key; the five-minute WebAuthn ceremony is server-persisted and bound to the signed-in user and active assigned device.
+- Added credential storage and list/revoke API routes. Only verified credential public material is stored; no password, passkey private key, access token or refresh token is stored in IndexedDB.
+- Added cashier UI to register a passkey and local/production RP configuration settings.
+- Backend cargo check and frontend typecheck/lint/production build have passed for this implementation revision.
+
+Validation passed (2026-12-08):
+- arttechpos_offline_verify_test: 20/20 SQLx migrations applied; 35 application tables present.
+- cargo test --workspace: 23 passed, 0 failed; PostgreSQL integration includes passkey listing, password reauthentication, a one-time P-256 device signature that is consumed, RP ID, required user verification, ES256 option and server-side ceremony binding.
+- cargo fmt --all -- --check and cargo clippy --workspace --all-targets -- -D warnings passed.
+- Frontend typecheck, oxlint (0 warnings/0 errors), and production build passed. Vite reports the existing large-chunk advisory (>500 kB).
+- Test cleanup verified zero app users, business/branch fixtures, devices, snapshot issues, passkey registrations and passkey credentials; the baseline not-registered tax configuration remains.
+- git diff --check passed. No production database was accessed and no commit/push was made.
+Still blocked:
+- Local WebAuthn assertion verification, asymmetric offline authorization grant, recovery UI, and full end-to-end authenticator tests are not complete.
+- Offline checkout, offline tax documents and offline Manager oversell remain disabled.

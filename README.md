@@ -47,3 +47,7 @@ cargo run --manifest-path backend/Cargo.toml --bin bootstrap_manager
 ```
 
 The bootstrap command refuses to run once any user exists. Remove bootstrap variables after use. Do not commit or share bootstrap credentials.
+
+## WebAuthn passkey configuration
+
+Passkey enrollment requires WEBAUTHN_RP_ID and WEBAUTHN_RP_ORIGIN together. Local development uses localhost and http://localhost:5173. Production must set the exact HTTPS browser origin and its valid relying-party domain. Passkey enrollment is only a foundation: offline cashier reauthentication and offline checkout remain disabled until local assertion verification and signed offline grants are implemented.

@@ -1,6 +1,6 @@
 # ArttechPOS — Physical Database Schema Specification
 
-> Status: proposed v1 schema for review; not yet implemented as SQL migrations.
+> Status: design reference; business identity, catalogue, and inventory foundations are implemented through SQLx migrations. Remaining modules are proposed until their migrations are added.
 > Central database: PostgreSQL. POS local persistence: IndexedDB per PWA installation.
 > Business timezone: Asia/Bangkok. Persist instants in UTC.
 
@@ -495,3 +495,56 @@ The exact split may change to resolve foreign-key dependencies, but migrations m
 - [x] Confirm Web PWA runtime and IndexedDB local persistence.
 - [x] Create the first draft of ordered SQLx migrations for business/identity/devices, catalogue, and inventory.
 - [ ] Execute the complete migration chain against a clean PostgreSQL database and verify constraints/rollback strategy.
+
+## 10. Stock receiving and adjustment implementation
+
+The initial inventory posting layer uses the existing shared stock_balance, append-only stock_movement, and stock_adjustment tables, with the following additive structures:
+
+- stock_receipt and stock_receipt_item capture posted receiving documents and immutable line snapshots.
+- Stock movement and adjustment item rows preserve product-unit ID, entered quantity, entered unit code/name, conversion factor, and base-unit code/name.
+- Receipt and adjustment documents post atomically with balance updates, movement rows and audit records.
+- Receipt quantities must use an active purchase-enabled product-unit mapping. Entered and converted base quantities must both respect configured unit precision; no silent rounding is allowed.
+- Negative adjustment balances require the Manager-only inventory.negative_stock.override permission.
+- Posted receipt headers/lines, adjustment headers/lines, and stock movements are immutable. Corrections use compensating movements.
+- The first management UI posts one line per document; the API supports up to 100 distinct product lines per document.
+## 11. POS sales posting implementation
+
+Migration 20261208000400_create_pos_sales.sql adds the first online POS checkout persistence layer:
+
+- pos_sale stores the immutable posted sale header, branch, cashier, idempotency key, SHA-256 request_hash for new checkout requests, THB totals, and a tax_status snapshot of the active VAT registration state; legacy rows may retain a NULL request_hash.
+- pos_sale_item stores immutable product and product-unit snapshots, entered quantity/unit, conversion factor, base quantity/unit, unit price and line total.
+- pos_sale_payment stores one or more tender lines for Cash, Bank Transfer, PromptPay QR, Credit/Debit Card and E-wallet. Cash lines separately preserve amount received and change; non-cash lines cannot carry cash received/change.
+- Checkout locks the idempotency key, compares the normalized request fingerprint on replay (different payload with the same key returns HTTP 409), reads active server-side sellable prices, validates unit precision and payment reconciliation, updates base-unit stock, appends stock_movement, inserts sale/payment rows and writes an audit event in one PostgreSQL transaction.
+- Sale stock movements use movement_type=sale, source_type=pos_sale, and the sale UUID as source_id. Product-unit snapshots are preserved on both sale lines and stock movements.
+- Manager-only inventory.negative_stock.override permits an oversell. Cashier can post ordinary sales but cannot make stock negative.
+- Posted sale headers, lines and payments are protected by immutable-history triggers. Returns and voids must be implemented as compensating documents/movements rather than editing posted sales.
+- POST /api/v1/sync/sales currently reuses the authenticated online checkout handler; it is not yet an offline snapshot-ingestion endpoint and still recalculates prices from the server.
+- Offline checkout remains disabled. Dexie stores a user-scoped catalogue cache (maximum 24-hour freshness), local sale/outbox records and metadata; sale/outbox writes are atomic. The Service Worker caches only the app shell/static assets and bypasses API/health paths.
+- Before offline checkout can be enabled, implement signed server-issued catalogue/price snapshots bound to an enrolled device and user, server-verifiable expiry, secure offline reauthentication, revocation handling and explicit sync acknowledgements. Offline Manager oversell also requires a signed device-bound Manager grant.
+- Discounts and VAT calculation/documents remain gated to their planned phases; receipt printing and Manager return/void workflows are implemented separately.
+## Implemented non-VAT tax baseline (migration 014)
+
+Migration 20261208000500_add_non_vat_tax_baseline.sql adds tax_configuration as an append-only, versioned history. Version 1 records the confirmed business state: vat_registration_status=not_registered and tax_calculation_mode=not_applicable. New POS sales copy the latest effective version's registration status into the immutable pos_sale.tax_status snapshot. Checkout blocks when the business profile and tax configuration disagree or VAT is registered but VAT calculation is not yet implemented. The configuration history cannot be updated or deleted; future VAT activation must append a new effective-dated version and must not rewrite old sales.
+
+This baseline does not issue a tax invoice. Receipt printing and retrieval, Manager configuration transition controls, and formal Thai document compliance review remain pending.
+
+
+## Offline device enrollment and signed catalogue snapshots (migrations 018-019)
+
+- pos_device now optionally binds a registered browser to assigned_user_id and a P-256 public key (public_key_x, public_key_y). Both coordinates must be NULL for legacy devices or both be present as exactly 32 bytes. A revoked device has revoked_at set.
+- Manager-only endpoints list, enroll and revoke devices. Enrollment requires an active staff account with offline.snapshot.issue; no more than five active devices may be assigned to one staff account. Enrollment and revocation are audited.
+- offline_device_challenge stores a random 32-byte nonce, user/device binding, two-minute expiry and one-time consumption timestamp. Snapshot issuance requires an ECDSA P-256 signature made by the matching browser private key.
+- offline_snapshot_issue stores the snapshot UUID, user/device binding, SHA-256 payload hash and server issue/expiry timestamps. The signed payload includes all sellable product-unit mappings, current prices, stock quantities, precision and conversion snapshots.
+- POST /api/v1/offline/snapshots/verify checks the HMAC signature, exact serialized claims hash, recorded issue/expiry timestamps, authenticated user/device binding and current revocation state. The route is online-only and is not an offline sale-ingestion API.
+- Validation: migrations 001-019 were applied from empty state to arttechpos_offline_verify_test (33 application tables). PostgreSQL integration tests passed 23/23, including signed snapshot verification, tamper rejection and revocation rejection; fixture cleanup left no offline device or snapshot issue rows.
+- Snapshot HMAC uses a domain-separated key derived from AUTH_JWT_SECRET; rotating that secret invalidates outstanding snapshots. Device, challenge and snapshot responses set Cache-Control: no-store.
+- Frontend IndexedDB stores the non-extractable CryptoKey, signed snapshot envelope and catalogue rows. Catalogue primary key is [user_id+product_unit_id]; snapshot replacement is atomic and server timestamps govern the 24-hour expiry. Detected local wall-clock rollback disables cached catalogue use.
+- Offline checkout remains disabled. Before enabling it, the sync endpoint must verify the HMAC, payload hash, device assignment/revocation and expiry, and offline cashier reauthentication plus acknowledgement/reconciliation must be implemented.
+
+## Offline passkey enrollment schema
+
+The 20261208001100 migration creates two tables:
+- offline_passkey_registration stores the serialized WebAuthn registration ceremony on the server, together with user_id, device_id, expiry and one-time consumption timestamp. It is not client state and must never be sent to the browser.
+- offline_passkey_credential stores the verified credential object, globally unique credential_id, user_id and device_id, the ES256 P-256 public key coordinates, and creation/use/revocation timestamps. The credential private key remains inside the authenticator.
+
+A revoked passkey is retained for audit/history and excluded from active-device authorization. The isolated verification database has 20 applied migrations and 35 application tables.
