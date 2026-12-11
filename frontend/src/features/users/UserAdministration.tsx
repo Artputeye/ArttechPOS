@@ -134,7 +134,7 @@ export function UserAdministration({ accessToken }: Props) {
   }
 
   return (
-    <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5">
+    <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-950">{t('users.title')}</h2>
@@ -173,8 +173,8 @@ export function UserAdministration({ accessToken }: Props) {
           <option value="cashier">{t('users.cashier')}</option>
           <option value="manager">{t('users.manager')}</option>
         </select>
-        <input aria-label={t('users.temporaryPassword')} placeholder={t('users.temporaryPassword')} type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
-        <button type="submit" disabled={saving} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50">
+        <input aria-label={t('users.temporaryPassword')} placeholder={t('users.temporaryPassword')} type="password" autoComplete="new-password" minLength={8} maxLength={128} required value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
+        <button type="submit" disabled={saving} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50">
           {saving ? t('users.saving') : t('users.create')}
         </button>
       </form>

@@ -39,6 +39,7 @@ export interface SignedCatalogueSnapshot {
     }>
   }
   signature: string
+  signed_payload: string
 }
 export interface OfflinePasskeyRegistrationOptions {
   publicKey: {
@@ -61,6 +62,30 @@ export interface OfflinePasskey {
   created_at: string
   last_used_at: string | null
   revoked_at: string | null
+}
+export interface OfflineAuthorizationGrant {
+  claims: {
+    version: number
+    grant_id: string
+    key_id: string
+    user_id: string
+    device_id: string
+    device_public_key_x: string
+    device_public_key_y: string
+    passkey_id: string
+    credential_id: string
+    passkey_public_key_x: string
+    passkey_public_key_y: string
+    rp_id: string
+    origin: string
+    snapshot_id: string
+    snapshot_payload_hash: string
+    issued_at: string
+    expires_at: string
+    scopes: string[]
+  }
+  signature: string
+  signed_payload: string
 }
 async function request<T>(token: string, path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch('/api/v1/offline' + path, {
@@ -132,3 +157,60 @@ export const revokeOfflinePasskey = (token: string, deviceId: string, passkeyId:
     'POST',
     {},
   )
+
+export const issueOfflineAuthorizationGrant = (token: string, deviceId: string, snapshotId: string) =>
+  request<OfflineAuthorizationGrant>(
+    token,
+    '/devices/' + encodeURIComponent(deviceId) + '/grants',
+    'POST',
+    { snapshot_id: snapshotId },
+  )
+
+
+export interface OfflineSaleSyncAcknowledgement {
+  offline_sale_id: string
+  accepted: boolean
+  idempotent_replay: boolean
+  sale_id: string
+  sale_no: string
+  accepted_at: string
+}
+
+export class OfflineSyncApiError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(message: string, status: number, code: string) {
+    super(message)
+    this.name = 'OfflineSyncApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+/** Grant- and device-signed endpoint; deliberately sends no bearer/refresh token. */
+export async function syncOfflineSale(event: unknown): Promise<OfflineSaleSyncAcknowledgement> {
+  const response = await fetch('/api/v1/sync/sales', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(event),
+  })
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    body = null
+  }
+  if (!response.ok) {
+    const error = body && typeof body === 'object'
+      ? body as { code?: string; message?: string }
+      : {}
+    throw new OfflineSyncApiError(
+      error.message ?? error.code ?? 'Offline sale synchronization failed.',
+      response.status,
+      error.code ?? 'offline_sync_failed',
+    )
+  }
+  return body as OfflineSaleSyncAcknowledgement
+}

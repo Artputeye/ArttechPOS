@@ -105,6 +105,7 @@ export function SaleReceiptDialog({ accessToken, saleId, canRefund, onClose, onC
           </table>
           <div className="space-y-1 border-b border-dashed border-slate-400 pb-3 text-xs">
             <div className="flex justify-between"><span>{t('sales.subtotal')}</span><span>{money(Number(sale.subtotal))}</span></div>
+            {Number(sale.discount_total) > 0 && <div className="flex justify-between text-emerald-700"><span>{sale.promotion_title_snapshot || t('sales.discount')}</span><span>−{money(Number(sale.discount_total))}</span></div>}
             <div className="flex justify-between font-bold text-sm"><span>{t('sales.total')}</span><span>{money(Number(sale.grand_total))} THB</span></div>
             <p>{t('sales.vatNotCharged')}</p>
           </div>

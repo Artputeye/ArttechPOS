@@ -499,11 +499,11 @@ struct ResetPasswordRequest {
 
 fn password_policy_error(password: &str) -> Option<(StatusCode, Json<ApiError>)> {
     let length = password.chars().count();
-    if !(12..=128).contains(&length) {
+    if !(8..=128).contains(&length) {
         return Some(ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_password",
-            "Password must contain between 12 and 128 characters",
+            "Password must contain between 8 and 128 characters",
         ));
     }
     None

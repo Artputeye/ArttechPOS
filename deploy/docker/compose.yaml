@@ -1,0 +1,69 @@
+services:
+  db:
+    image: postgres:18-bookworm
+    restart: unless-stopped
+    env_file:
+      - ./production.env
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - app_net
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: arttechpos:local
+    entrypoint: ["/app/bin/migrate"]
+    restart: "no"
+    env_file:
+      - ./production.env
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app_net
+    profiles: ["tools"]
+
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: arttechpos:local
+    restart: unless-stopped
+    env_file:
+      - ./production.env
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8080
+      APP_WEB_DIR: /app/web
+      APP_UPLOAD_DIR: /app/uploads
+    ports:
+      - "${HOST_PORT:-8080}:8080"
+    volumes:
+      - product_uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - app_net
+
+volumes:
+  postgres_data:
+  product_uploads:
+
+networks:
+  app_net:
+    driver: bridge

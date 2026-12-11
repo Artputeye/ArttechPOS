@@ -417,3 +417,24 @@ This is a conceptual ERD. The detailed physical schema, exact nullability, index
 - frontend/src/offline/passkey.ts: browser WebAuthn registration adapter.
 - frontend/src/features/offline/OfflineSnapshotPanel.tsx: cashier passkey enrollment entry point.
 - docs/decisions/0009-offline-cashier-reauthentication.md: security boundary and pending offline-verification work.
+
+
+## Local Server + LAN client architecture (ADR 0012)
+
+- One server computer runs PostgreSQL, the Rust/Axum API, and the production React web app.
+- Other POS terminals access the same-origin web app through the server's reserved LAN IP.
+- Normal checkout is online-to-local-server: browser -> API -> PostgreSQL. The internet is not required while LAN/server are available.
+- Username/Password login, HttpOnly refresh cookie, in-memory access token, and backend RBAC remain the only normal authentication flow.
+- PostgreSQL must not be exposed to LAN clients. Only the web application endpoint is opened through the host firewall.
+- `frontend/vite.config.ts` exposes the development server on `0.0.0.0:5173` and proxies `/api` and `/health` to the backend.
+- Offline device/passkey/grant/sync modules are retained as dormant historical code for now; they are not part of the active POS workspace.
+
+
+## Docker deployment layout
+
+- Dockerfile: multi-stage build for frontend assets, Rust binaries, and the combined runtime image.
+- .dockerignore: excludes local secrets, dependency caches, build output, and diagnostics from the image context.
+- deploy/docker/compose.yaml: PostgreSQL 18 persistent database, same-origin ArttechPOS app, and explicit one-shot migration service.
+- deploy/docker/production.env.example: production-only configuration template; copy to the ignored production.env before use.
+- deploy/docker/backup.sh and restore.sh: PostgreSQL custom-format backup and confirmation-gated restore helpers.
+- docker-compose.yml at repository root remains a local-development database-only stack; production deployment uses deploy/docker/compose.yaml.

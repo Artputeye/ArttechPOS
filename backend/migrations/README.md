@@ -30,6 +30,8 @@ The runner reads DATABASE_URL and uses the application migration role. It delibe
 17. 20261208000800_add_checkout_request_fingerprint.sql - SHA-256 request fingerprint for strict checkout idempotency-key reuse validation.
 18. 20261208000900_add_offline_device_enrollment.sql - P-256 public keys, assigned staff accounts, one-time challenges, signed snapshot issue records and offline permissions.
 19. 20261208001000_harden_offline_device_public_key_constraint.sql - enforce both P-256 public-key coordinates as either NULL or exactly 32 bytes.
+20. 20261211000100_create_promotions.sql - Manager-managed customer display campaigns, automatic discount promotions, immutable sale discount snapshots and promotion permissions.
+21. 20261211000200_product_images_and_bogo_promotions.sql - Product image metadata, product-scoped discounts and buy-X-get-Y promotion fields.
 
 ## Local validation record
 

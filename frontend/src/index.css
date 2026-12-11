@@ -28,7 +28,24 @@ a {
 }
 
 button:focus-visible,
-a:focus-visible {
-  outline: 2px solid #64748b;
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #f97316;
   outline-offset: 3px;
+}
+
+::selection {
+  color: #7c2d12;
+  background: #ffedd5;
+}
+
+/* Shared retail POS visual language */
+:root {
+  --arttech-accent: #f97316;
+  --arttech-accent-strong: #ea580c;
+  --arttech-canvas: #f4f6f8;
+  --arttech-surface: #ffffff;
+  --arttech-border: #e2e8f0;
 }

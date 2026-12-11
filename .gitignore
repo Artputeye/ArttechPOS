@@ -32,3 +32,11 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Docker production secrets and database backups
+deploy/docker/production.env
+backups/
+
+# Local diagnostic command output
+scripts/diagnostics/*.log
+scripts/diagnostics/*.err

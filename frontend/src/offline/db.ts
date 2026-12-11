@@ -23,6 +23,7 @@ export type OfflineSaleStatus = 'queued' | 'syncing' | 'synced' | 'blocked'
 export interface OfflineSaleRecord {
   id: string
   user_id: string
+  device_id: string
   created_at: number
   expires_at: number
   status: OfflineSaleStatus
@@ -36,6 +37,7 @@ export interface OutboxRecord {
   id: string
   sale_id: string
   user_id: string
+  device_id: string
   event_type: 'pos.sale.created'
   created_at: number
   status: 'pending' | 'processing' | 'acknowledged' | 'blocked'
@@ -61,9 +63,20 @@ export interface SignedCatalogueSnapshotRecord {
   issued_at: number
   expires_at: number
   signature: string
+  signed_payload: string
   claims_json: string
 }
 
+export interface OfflineAuthorizationGrantRecord {
+  grant_id: string
+  user_id: string
+  device_id: string
+  snapshot_id: string
+  issued_at: number
+  expires_at: number
+  signature: string
+  signed_payload: string
+}
 export interface OfflineMetadata {
   key: string
   value: string | number | boolean
@@ -76,6 +89,7 @@ class ArttechPosDatabase extends Dexie {
   metadata!: Table<OfflineMetadata, string>
   deviceKeys!: Table<OfflineDeviceKey, string>
   signedSnapshots!: Table<SignedCatalogueSnapshotRecord, string>
+  offlineGrants!: Table<OfflineAuthorizationGrantRecord, string>
 
   constructor() {
     super('arttechpos-local')
@@ -100,6 +114,24 @@ class ArttechPosDatabase extends Dexie {
       metadata: 'key',
       deviceKeys: 'device_id, user_id, created_at',
       signedSnapshots: 'snapshot_id, user_id, device_id, expires_at',
+    })
+    this.version(4).stores({
+      catalogue: '[user_id+product_unit_id], product_id, user_id, expires_at, snapshot_id, device_id',
+      offlineSales: 'id, user_id, created_at, status, expires_at',
+      outbox: 'id, sale_id, user_id, status, created_at, next_attempt_at, [user_id+status]',
+      metadata: 'key',
+      deviceKeys: 'device_id, user_id, created_at',
+      signedSnapshots: 'snapshot_id, user_id, device_id, expires_at',
+      offlineGrants: 'grant_id, user_id, device_id, snapshot_id, expires_at',
+    })
+    this.version(5).stores({
+      catalogue: '[user_id+product_unit_id], product_id, user_id, expires_at, snapshot_id, device_id',
+      offlineSales: 'id, user_id, device_id, created_at, status, expires_at',
+      outbox: 'id, sale_id, user_id, device_id, status, created_at, next_attempt_at, [user_id+device_id+status]',
+      metadata: 'key',
+      deviceKeys: 'device_id, user_id, created_at',
+      signedSnapshots: 'snapshot_id, user_id, device_id, expires_at',
+      offlineGrants: 'grant_id, user_id, device_id, snapshot_id, expires_at',
     })
   }
 }
@@ -139,6 +171,7 @@ export async function queueOfflineSale(
     id: sale.id,
     sale_id: sale.id,
     user_id: sale.user_id,
+    device_id: sale.device_id,
     event_type: 'pos.sale.created',
     created_at: sale.created_at,
     status: 'pending',
@@ -150,10 +183,10 @@ export async function queueOfflineSale(
   })
 }
 
-export async function getPendingOutbox(userId: string): Promise<OutboxRecord[]> {
+export async function getPendingOutbox(userId: string, deviceId: string): Promise<OutboxRecord[]> {
   return offlineDb.outbox
-    .where('[user_id+status]')
-    .anyOf([ [userId, 'pending'], [userId, 'processing'] ])
+    .where('[user_id+device_id+status]')
+    .anyOf([ [userId, deviceId, 'pending'], [userId, deviceId, 'processing'] ])
     .sortBy('created_at')
 }
 
@@ -174,6 +207,10 @@ export async function markOutboxAttempt(
     })
     if (status === 'blocked') {
       await offlineDb.offlineSales.update(event.sale_id, { status: 'blocked', last_error: details?.error })
+    } else if (status === 'pending') {
+      await offlineDb.offlineSales.update(event.sale_id, { status: 'queued', last_error: details?.error })
+    } else if (status === 'processing') {
+      await offlineDb.offlineSales.update(event.sale_id, { status: 'syncing', last_error: undefined })
     }
   })
 }
@@ -189,6 +226,7 @@ export async function storeSignedCatalogueSnapshot(snapshot: {
     catalogue: Array<{ product_id: string; product_unit_id: string }>
   }
   signature: string
+  signed_payload: string
 }): Promise<void> {
   const { claims } = snapshot
   const capturedAt = Date.parse(claims.issued_at)
@@ -215,8 +253,59 @@ export async function storeSignedCatalogueSnapshot(snapshot: {
       issued_at: capturedAt,
       expires_at: expiresAt,
       signature: snapshot.signature,
+      signed_payload: snapshot.signed_payload,
       claims_json: JSON.stringify(claims),
     })
     await offlineDb.metadata.put({ key: 'catalogue:last-successful-refresh', value: capturedAt })
+  })
+}
+
+
+export async function claimOutboxEvent(
+  eventId: string,
+  now = Date.now(),
+): Promise<OutboxRecord | null> {
+  return offlineDb.transaction('rw', offlineDb.outbox, offlineDb.offlineSales, async () => {
+    const event = await offlineDb.outbox.get(eventId)
+    if (!event || event.status === 'acknowledged' || event.status === 'blocked') return null
+    if (event.next_attempt_at !== undefined && event.next_attempt_at > now) return null
+    if (event.status === 'processing' && event.last_attempt_at !== undefined && now - event.last_attempt_at < 120_000) {
+      return null
+    }
+    const sale = await offlineDb.offlineSales.get(event.sale_id)
+    if (!sale || sale.status === 'synced' || sale.status === 'blocked') return null
+    const claimed: OutboxRecord = {
+      ...event,
+      status: 'processing',
+      attempt_count: event.attempt_count + 1,
+      last_attempt_at: now,
+      next_attempt_at: undefined,
+      last_error: undefined,
+    }
+    await offlineDb.outbox.put(claimed)
+    await offlineDb.offlineSales.update(event.sale_id, { status: 'syncing', last_error: undefined })
+    return claimed
+  })
+}
+
+export async function acknowledgeOfflineSale(
+  eventId: string,
+  acknowledgement: { sale_id: string; sale_no: string },
+): Promise<void> {
+  await offlineDb.transaction('rw', offlineDb.outbox, offlineDb.offlineSales, async () => {
+    const event = await offlineDb.outbox.get(eventId)
+    if (!event) throw new Error('The offline outbox event no longer exists.')
+    await offlineDb.outbox.update(eventId, {
+      status: 'acknowledged',
+      last_attempt_at: Date.now(),
+      next_attempt_at: undefined,
+      last_error: undefined,
+    })
+    await offlineDb.offlineSales.update(event.sale_id, {
+      status: 'synced',
+      server_sale_id: acknowledgement.sale_id,
+      server_sale_no: acknowledgement.sale_no,
+      last_error: undefined,
+    })
   })
 }

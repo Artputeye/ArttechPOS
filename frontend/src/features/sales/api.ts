@@ -1,10 +1,13 @@
 import { AuthApiError } from '../../auth/api'
+import { loadDiscountPromotions } from '../promotions/api'
+export { loadDiscountPromotions }
 
 export interface SellableProduct {
   product_id: string
   product_unit_id: string
   sku: string
   product_name: string
+  image_url: string | null
   barcode: string | null
   unit_code: string
   unit_name: string
@@ -26,6 +29,7 @@ export interface SaleSummary {
   discount_total: string
   tax_total: string
   grand_total: string
+  promotion_title_snapshot: string | null
   tax_status: string
   occurred_at: string
 }

@@ -121,6 +121,8 @@ struct SnapshotClaims {
     device_id: Uuid,
     issued_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
+    vat_registration_status: String,
+    business_vat_registered: bool,
     catalogue: Vec<SnapshotProduct>,
 }
 #[derive(Debug, Deserialize)]
@@ -144,6 +146,7 @@ struct SnapshotIssueRecord {
 struct SignedSnapshot {
     claims: SnapshotClaims,
     signature: String,
+    signed_payload: String,
 }
 #[derive(FromRow)]
 struct DeviceKeyRecord {
@@ -724,6 +727,24 @@ async fn issue_snapshot(
             "The catalogue exceeds the supported offline snapshot size",
         ));
     }
+    let (vat_registration_status,): (String,) = sqlx::query_as(
+        "SELECT vat_registration_status FROM tax_configuration WHERE effective_at<=NOW() ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=%error, "offline snapshot tax configuration lookup failed");
+        ApiError::internal()
+    })?;
+    let business_vat_registered: bool =
+        sqlx::query_scalar("SELECT vat_registered FROM business_profile WHERE is_active=TRUE")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| {
+                tracing::error!(error=%error, "offline snapshot business VAT lookup failed");
+                ApiError::internal()
+            })?
+            .unwrap_or(true);
     let issued_at = Utc::now();
     let expires_at = issued_at + Duration::hours(SNAPSHOT_TTL_HOURS);
     let snapshot_id = Uuid::new_v4();
@@ -734,6 +755,8 @@ async fn issue_snapshot(
         device_id: input.device_id,
         issued_at,
         expires_at,
+        vat_registration_status,
+        business_vat_registered,
         catalogue,
     };
     let (signature, payload) = sign_snapshot(&state.auth.jwt_secret, &claims).map_err(|error| {
@@ -742,8 +765,8 @@ async fn issue_snapshot(
     })?;
     let payload_hash = Sha256::digest(&payload);
     sqlx::query(
-        "INSERT INTO offline_snapshot_issue(id,device_id,user_id,payload_hash,issued_at,expires_at)
-         VALUES($1,$2,$3,$4,$5,$6)",
+        "INSERT INTO offline_snapshot_issue(id,device_id,user_id,payload_hash,issued_at,expires_at,payload)
+         VALUES($1,$2,$3,$4,$5,$6,$7)",
     )
     .bind(snapshot_id)
     .bind(input.device_id)
@@ -751,6 +774,10 @@ async fn issue_snapshot(
     .bind(payload_hash.as_slice())
     .bind(issued_at)
     .bind(expires_at)
+    .bind(serde_json::to_value(&claims).map_err(|error| {
+        tracing::error!(error=%error, "offline snapshot persistence serialization failed");
+        ApiError::internal()
+    })?)
     .execute(&mut *tx)
     .await
     .map_err(|error| {
@@ -772,7 +799,11 @@ async fn issue_snapshot(
         tracing::error!(error=%error, "offline snapshot transaction commit failed");
         ApiError::internal()
     })?;
-    Ok(no_store(SignedSnapshot { claims, signature }))
+    Ok(no_store(SignedSnapshot {
+        claims,
+        signature,
+        signed_payload: URL_SAFE_NO_PAD.encode(payload),
+    }))
 }
 
 async fn verify_snapshot(
@@ -896,6 +927,8 @@ mod tests {
             device_id: Uuid::new_v4(),
             issued_at,
             expires_at: issued_at + Duration::hours(SNAPSHOT_TTL_HOURS),
+            vat_registration_status: "not_registered".into(),
+            business_vat_registered: false,
             catalogue: Vec::new(),
         };
         let (signature, payload) =
@@ -925,6 +958,8 @@ mod tests {
             device_id: Uuid::new_v4(),
             issued_at,
             expires_at: issued_at + Duration::hours(SNAPSHOT_TTL_HOURS),
+            vat_registration_status: "not_registered".into(),
+            business_vat_registered: false,
             catalogue: Vec::new(),
         };
         let (signature, _) = sign_snapshot("test-secret-at-least-32-bytes-long", &claims).unwrap();

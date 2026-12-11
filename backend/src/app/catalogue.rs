@@ -1,12 +1,13 @@
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Multipart, Path, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
+use std::path::PathBuf;
 use uuid::Uuid;
 
 use super::{AppState, auth};
@@ -88,9 +89,24 @@ struct Product {
     base_unit_code: String,
     base_unit_name: String,
     cost_price: String,
+    base_price: String,
     track_stock: bool,
     is_active: bool,
     quantity_on_hand: String,
+    image_url: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct ProductUnit {
+    id: Uuid,
+    unit_id: Uuid,
+    unit_code: String,
+    unit_name: String,
+    decimal_places: i16,
+    conversion_factor: String,
+    can_purchase: bool,
+    can_sell: bool,
+    is_base_unit: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,6 +116,16 @@ struct ProductUnitInput {
     can_purchase: bool,
     can_sell: bool,
     price: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProductUpdateInput {
+    category_id: Option<Uuid>,
+    sku: String,
+    name: String,
+    description: Option<String>,
+    cost_price: String,
+    base_price: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +149,10 @@ pub fn router() -> Router<AppState> {
         .route("/units", get(list_units).post(create_unit))
         .route("/units/{unit_id}", put(update_unit))
         .route("/products", get(list_products).post(create_product))
+        .route("/products/{product_id}", put(update_product))
+        .route("/products/{product_id}/units", get(list_product_units))
+        .route("/products/{product_id}/image", post(upload_product_image))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 64 * 1024))
 }
 
 async fn authorize(
@@ -355,11 +385,258 @@ async fn list_products(
 ) -> Result<Json<Vec<Product>>, (StatusCode, Json<ApiError>)> {
     authorize(&state, &headers, "catalogue.read").await?;
     let rows = sqlx::query_as::<_, Product>(
-        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id ORDER BY p.name,p.sku"
+        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id ORDER BY p.name,p.sku"
     ).fetch_all(&state.pool).await.map_err(|error| {
         tracing::error!(error = %error, "product list failed"); ApiError::internal()
     })?;
     Ok(Json(rows))
+}
+
+async fn update_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<Uuid>,
+    Json(mut input): Json<ProductUpdateInput>,
+) -> Result<Json<Product>, (StatusCode, Json<ApiError>)> {
+    let actor = authorize(&state, &headers, "catalogue.manage").await?;
+    if !clean_required(&mut input.sku, 80)
+        || !clean_required(&mut input.name, 250)
+        || !clean_optional(&mut input.description, 8000)
+        || !valid_decimal(&input.cost_price, 4, true)
+        || !valid_decimal(&input.base_price, 4, true)
+    {
+        return Err(ApiError::invalid());
+    }
+
+    let mut tx = state.pool.begin().await.map_err(|error| {
+        tracing::error!(error=%error, "product update transaction failed");
+        ApiError::internal()
+    })?;
+    if let Some(category_id) = input.category_id {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM category WHERE id=$1 AND is_active=TRUE)",
+        )
+        .bind(category_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| {
+            tracing::error!(error=%error, "product category validation failed");
+            ApiError::internal()
+        })?;
+        if !exists {
+            return Err(ApiError::invalid());
+        }
+    }
+
+    let updated = sqlx::query(
+        "UPDATE product SET category_id=$2,sku=$3,name=$4,description=$5,cost_price=$6::numeric,updated_at=NOW() WHERE id=$1",
+    )
+    .bind(product_id)
+    .bind(input.category_id)
+    .bind(&input.sku)
+    .bind(&input.name)
+    .bind(&input.description)
+    .bind(&input.cost_price)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        if error.as_database_error().is_some_and(|db| db.is_unique_violation()) {
+            return ApiError::response(StatusCode::CONFLICT, "sku_exists", "A product with this SKU already exists");
+        }
+        tracing::error!(error=%error, product_id=%product_id, "product update failed");
+        ApiError::internal()
+    })?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::response(
+            StatusCode::NOT_FOUND,
+            "product_not_found",
+            "Product not found",
+        ));
+    }
+
+    let base_mapping_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM product_unit WHERE product_id=$1 AND is_base_unit=TRUE",
+    )
+    .bind(product_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=%error, product_id=%product_id, "base product unit lookup failed");
+        ApiError::internal()
+    })?;
+    let retail_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM price_list WHERE code='RETAIL' AND is_active=TRUE")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| {
+                tracing::error!(error=%error, "retail price list lookup failed");
+                ApiError::internal()
+            })?;
+    sqlx::query(
+        "UPDATE product_price SET valid_to=NOW() WHERE price_list_id=$1 AND product_unit_id=$2 AND valid_from<=NOW() AND (valid_to IS NULL OR valid_to>NOW())",
+    )
+    .bind(retail_id)
+    .bind(base_mapping_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=%error, product_id=%product_id, "current product price close failed");
+        ApiError::internal()
+    })?;
+    sqlx::query(
+        "INSERT INTO product_price (id,price_list_id,product_unit_id,unit_price,valid_from) VALUES ($1,$2,$3,$4::numeric,$5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(retail_id)
+    .bind(base_mapping_id)
+    .bind(&input.base_price)
+    .bind(Utc::now())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=%error, product_id=%product_id, "product price update failed");
+        ApiError::internal()
+    })?;
+
+    let row = sqlx::query_as::<_, Product>(
+        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id WHERE p.id=$1",
+    )
+    .bind(product_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=%error, product_id=%product_id, "updated product reload failed");
+        ApiError::internal()
+    })?;
+    insert_audit(
+        &mut tx,
+        actor,
+        "product.updated",
+        "product",
+        product_id,
+        None,
+        Some(serde_json::to_value(&row).unwrap_or_default()),
+    )
+    .await?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(error=%error, "product update commit failed");
+        ApiError::internal()
+    })?;
+    Ok(Json(row))
+}
+
+async fn list_product_units(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<Vec<ProductUnit>>, (StatusCode, Json<ApiError>)> {
+    authorize(&state, &headers, "catalogue.read").await?;
+    let rows = sqlx::query_as::<_, ProductUnit>(
+        "SELECT pu.id,pu.unit_id,u.code AS unit_code,u.name AS unit_name,u.decimal_places,pu.conversion_factor::text AS conversion_factor,pu.can_purchase,pu.can_sell,pu.is_base_unit FROM product_unit pu JOIN unit u ON u.id=pu.unit_id WHERE pu.product_id=$1 AND pu.is_active=TRUE AND u.is_active=TRUE ORDER BY pu.is_base_unit DESC,u.sort_order,u.name"
+    )
+    .bind(product_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=%error, product_id=%product_id, "product unit list failed");
+        ApiError::internal()
+    })?;
+    Ok(Json(rows))
+}
+
+async fn upload_product_image(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<Uuid>,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<ApiError>)> {
+    let actor = authorize(&state, &headers, "catalogue.manage").await?;
+    let field = multipart
+        .next_field()
+        .await
+        .map_err(|_| ApiError::invalid())?
+        .ok_or_else(ApiError::invalid)?;
+    if field.name() != Some("file") {
+        return Err(ApiError::invalid());
+    }
+    let content_type = field.content_type().unwrap_or_default().to_owned();
+    let bytes = field.bytes().await.map_err(|_| ApiError::invalid())?;
+    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+        return Err(ApiError::response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "image_too_large",
+            "Product images must be 2 MB or smaller",
+        ));
+    }
+    let (extension, signature_valid) = match content_type.as_str() {
+        "image/jpeg" => ("jpg", bytes.starts_with(&[0xff, 0xd8, 0xff])),
+        "image/png" => (
+            "png",
+            bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+        ),
+        "image/webp" => (
+            "webp",
+            bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        ),
+        _ => {
+            return Err(ApiError::response(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_image_type",
+                "Use a JPEG, PNG or WebP image",
+            ));
+        }
+    };
+    if !signature_valid {
+        return Err(ApiError::invalid());
+    }
+    let directory =
+        PathBuf::from(std::env::var("APP_UPLOAD_DIR").unwrap_or_else(|_| "uploads".to_owned()))
+            .join("products");
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|error| {
+            tracing::error!(error=%error, "product image directory creation failed");
+            ApiError::internal()
+        })?;
+    let filename = format!("{}.{}", Uuid::new_v4(), extension);
+    let path = directory.join(&filename);
+    tokio::fs::write(&path, &bytes).await.map_err(|error| {
+        tracing::error!(error=%error, "product image write failed");
+        ApiError::internal()
+    })?;
+    let image_url = format!("/uploads/products/{filename}");
+    let updated =
+        sqlx::query_scalar::<_, Uuid>("UPDATE product SET image_url=$2 WHERE id=$1 RETURNING id")
+            .bind(product_id)
+            .bind(&image_url)
+            .fetch_optional(&state.pool)
+            .await;
+    match updated {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(ApiError::response(
+                StatusCode::NOT_FOUND,
+                "product_not_found",
+                "The product was not found",
+            ));
+        }
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            tracing::error!(error=%error, actor_id=%actor, product_id=%product_id, "product image metadata update failed");
+            return Err(ApiError::internal());
+        }
+    }
+    sqlx::query("INSERT INTO audit_log(id,actor_user_id,action,entity_type,entity_id,after_data,occurred_at) VALUES($1,$2,'product.image.updated','product',$3,jsonb_build_object('image_url',$4),NOW())")
+        .bind(Uuid::new_v4()).bind(actor).bind(product_id).bind(&image_url)
+        .execute(&state.pool).await.map_err(|error| {
+            tracing::error!(error=%error, actor_id=%actor, product_id=%product_id, "product image audit failed");
+            ApiError::internal()
+        })?;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({"image_url":image_url})),
+    ))
 }
 
 async fn create_product(
@@ -529,7 +806,7 @@ async fn create_product(
             })?;
     }
     let row = sqlx::query_as::<_, Product>(
-        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id WHERE p.id=$1"
+        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id WHERE p.id=$1"
     ).bind(product_id).fetch_one(&mut *tx).await.map_err(|error| { tracing::error!(error=%error,"product reload failed"); ApiError::internal() })?;
     insert_audit(
         &mut tx,

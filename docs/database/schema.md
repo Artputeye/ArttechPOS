@@ -548,3 +548,12 @@ The 20261208001100 migration creates two tables:
 - offline_passkey_credential stores the verified credential object, globally unique credential_id, user_id and device_id, the ES256 P-256 public key coordinates, and creation/use/revocation timestamps. The credential private key remains inside the authenticator.
 
 A revoked passkey is retained for audit/history and excluded from active-device authorization. The isolated verification database has 20 applied migrations and 35 application tables.
+
+## Implemented extensions — 2026-12-11
+
+The following additive structures are now implemented through SQLx migrations:
+
+- `product.image_url` stores the public path of an uploaded product image. Image bytes are stored outside PostgreSQL in the persistent Docker `product_uploads` volume; accepted formats are JPEG, PNG and WebP, with a 2 MB limit.
+- `promotion` supports customer-display campaigns, percentage discounts, fixed-amount discounts and product-scoped buy-X-get-Y-free rules. `product_id` optionally scopes percentage/fixed discounts and is mandatory for BOGO; `buy_quantity` and `get_quantity` are expressed in the selected product's base stock unit.
+- POS checkout selects the highest-priority eligible promotion, calculates its discount server-side using decimal database arithmetic, allocates the discount to eligible sale lines and stores immutable promotion identity/title snapshots on the posted sale.
+- Product-unit lookup is exposed to the authenticated catalogue UI so inventory receipt and adjustment forms can load the product's valid purchase/base units before posting.

@@ -2,12 +2,12 @@
 
 > Project root: `D:\@Project\ArttechPOS`  
 > Document purpose: source of truth for scope, architecture decisions, milestones, and implementation progress.  
-> Last updated: 2026-12-07
-> Overall status: **In progress** - PostgreSQL schema, Rust API foundation, authentication, PWA session integration, and PostgreSQL API integration tests are implemented and validated.
+> Last updated: 2026-12-10
+> Overall status: **In progress** - PostgreSQL schema, Rust API, Username/Password authentication, POS workflows, and LAN client development access are implemented; production LAN hosting and concurrent-client validation remain.
 
 ## 1. Product Goal
 
-Build a reliable Point of Sale (POS) system for one business and one branch. The POS must continue recording sales during an internet outage and synchronize safely with the central server when connectivity returns. The system must support Thai tax documents and tax reports, while keeping general-ledger accounting outside the initial scope.
+Build a reliable Point of Sale (POS) system for one business and one branch. One computer hosts the application server and PostgreSQL database; this computer can also run a POS browser. Other POS computers/tablets connect to the same server over the store LAN. Internet access is not required for normal in-store sales while the server and LAN remain available. The system must support Thai tax documents and tax reports, while keeping general-ledger accounting outside the initial scope.
 
 ## 2. Confirmed Decisions
 
@@ -17,12 +17,12 @@ Build a reliable Point of Sale (POS) system for one business and one branch. The
 | Business model | Single business |
 | Branches | One branch |
 | Inventory | Simple shared stock; no multi-warehouse in v1 |
-| Operating mode | Hybrid online/offline |
+| Operating mode | Local server with multiple LAN browser clients |
 | Tax scope | Full tax-document and tax-report workflow |
 | Accounting scope | Tax reports; no General Ledger in v1 |
 | Backend | Rust, Axum, Tokio |
-| Central database | PostgreSQL |
-| POS local database | IndexedDB per browser/device |
+| Central database | PostgreSQL on the server computer |
+| POS local database | None for normal checkout; server database is authoritative |
 | Frontend | React, TypeScript, Vite |
 | UI styling | Tailwind CSS |
 | Database access | SQLx with checked migrations |
@@ -32,7 +32,9 @@ Build a reliable Point of Sale (POS) system for one business and one branch. The
 
 ### Architectural direction
 
-Use a **Modular Monolith** for the Rust API, with clear module boundaries and one deployable backend. Use a **Local-first Hybrid POS**: each POS device commits sales to its browser-local IndexedDB database first, then synchronizes to PostgreSQL through authenticated APIs.
+Use a **Modular Monolith** for the Rust API, with clear module boundaries and one deployable backend. Use a **Centralized Local Server**: the server computer hosts the React web app, Rust API, and PostgreSQL. All POS clients use the same-origin web app over LAN and submit sales directly to the server API. PostgreSQL is the single source of truth for sales and shared stock. Authentication is the existing Username/Password login with server-managed sessions and backend RBAC.
+
+An internet outage must not interrupt sales inside the store as long as the server computer and LAN remain available. If the server computer itself is unavailable, client machines cannot complete sales; backup and recovery are handled as an operations requirement, not by a second offline checkout system.
 
 The single-branch/single-stock design should avoid unnecessary branch and warehouse workflows in v1. Keep a business profile and branch identity in configuration and relevant records so future expansion does not require redesigning every transaction.
 
@@ -42,13 +44,13 @@ The single-branch/single-stock design should avoid unnecessary branch and wareho
 
 - Business profile and tax registration information.
 - One branch and one shared stock balance.
-- User accounts, roles, permissions, and POS device registration.
+- User accounts, roles, permissions, and normal Username/Password login.
 - Product catalogue, categories, units, barcodes, and prices.
 - Stock receipts, adjustments, and immutable stock movement history.
 - POS cart, checkout, sales, payments, void/return workflow.
 - Customers and suppliers.
-- Browser-local IndexedDB persistence and offline sales queue.
-- Idempotent synchronization between POS devices and central API.
+- Multiple POS browser clients connected to one server over LAN.
+- Atomic, idempotent online checkout directly against the central PostgreSQL database.
 - VAT configuration, tax-inclusive/exclusive pricing, tax calculation snapshots.
 - Receipts, abbreviated tax invoices, full tax invoices, credit notes, and debit notes as applicable to the business workflow.
 - Purchase tax and sales tax records and reports.
@@ -151,9 +153,9 @@ Statuses: **Not started**, **In progress**, **Blocked**, **Done**. Update this p
 | 0. Planning & specification | This plan, project structure, ERD, schema specification, API conventions, ADRs | Decisions and scope reviewed; no unresolved schema-critical questions | In progress |
 | 1. Foundation | Rust workspace, Axum bootstrap, config, tracing, health endpoint, Docker Compose, PostgreSQL, SQLx migrations, React/Vite shell | Backend and frontend start locally; health check works; database migration runs from clean state | Done |
 | 2. Identity & business setup | Business/branch profile, users, roles, permissions, refresh-token lifecycle, device registration | Authorized and unauthorized API tests pass; initial manager account can be provisioned securely | In progress |
-| 3. Catalogue & inventory | Categories, units, products, barcode, prices, stock receipts, adjustments, stock ledger | Stock balance is reproducible from movements; validation and audit tests pass | In progress - core catalogue and stock posting implemented; product maintenance UI enhancements remain |
-| 4. Sales & payments | POS checkout, sale items, discounts, payment methods, split payments, returns/voids | Sale totals reconcile; duplicate checkout requests cannot create duplicate sales | In progress - checkout, split tender, idempotency, immutable receipt detail, printing, Manager void/refund and stock reversal are implemented; discounts remain |
-| 5. Hybrid offline & sync | IndexedDB schema, local transaction commit, outbox/inbox, retries, conflict handling, catalogue sync | POS can record offline sale, restart, reconnect, sync once, and reconcile with server | In progress - Manager device enrollment/revocation, P-256 device proof and server-signed 24-hour catalogue snapshots are implemented; secure offline reauthentication and sale sync/reconciliation remain gated |
+| 3. Catalogue & inventory | Categories, units, products, barcode, prices, product images, stock receipts, adjustments, stock ledger | Stock balance is reproducible from movements; validation and audit tests pass | In progress - product image upload and product-unit lookup for receiving/adjustments implemented; broader product editing remains |
+| 4. Sales & payments | POS checkout, sale items, promotions/discounts, payment methods, split payments, returns/voids | Sale totals reconcile; duplicate checkout requests cannot create duplicate sales | In progress - checkout, split tender, idempotency, immutable receipt detail, printing, Manager void/refund, product-scoped discounts and buy-X-get-Y promotions implemented; promotion stacking and broader rules remain |
+| 5. Local server & LAN clients | Server-hosted web app/API, LAN access, shared PostgreSQL checkout, multi-client concurrency | Multiple clients can login and sell through one server; internet loss does not interrupt LAN checkout | In progress - API defaults to 0.0.0.0 and Vite dev server now accepts LAN clients; production same-origin hosting and concurrent-client validation remain |
 | 6. Tax & documents | Tax engine, tax snapshots, receipts, tax invoices, credit/debit notes, purchase/sales tax reports | Calculation test matrix passes; issued documents are immutable and auditable | In progress - immutable non-VAT baseline, receipt printing and Manager tax-version administration are implemented; VAT engine/documents/reports remain gated until VAT registration |
 | 7. Reports & production hardening | Reports, audit review, backups, restore drill, security tests, load tests, deployment guide | Restore verified; critical workflows tested; production checklist signed off | Not started |
 
@@ -214,14 +216,14 @@ Statuses: **Not started**, **In progress**, **Blocked**, **Done**. Update this p
 - [ ] Add user account administration (list/create/activate/deactivate and controlled role assignment).
 - [x] Add PostgreSQL API integration tests for login, password change/reset, forced-reset authorization gate, refresh rotation/reuse, logout, current-user lookup, CSRF/origin checks, and database-backed RBAC.
 - [x] Add Playwright browser tests for login failure, English/Thai switching, successful login, forced password reset/change, HttpOnly refresh-cookie persistence after reload, and logout.
-- [ ] Build protected business-module routes and offline device/session authorization.
+- [ ] Complete production same-origin LAN hosting and multi-client concurrency verification.
 
 ## Confirmed product and technical decisions
 
-- Operating model: hybrid online/offline Web PWA; single business, single branch, one shared stock pool.
+- Operating model: one local server computer hosting the web app, Rust API, and PostgreSQL; multiple POS browser clients connect over LAN; single business, single branch, one shared stock pool.
 - Backend: Rust + Axum + Tokio + SQLx modular monolith; PostgreSQL central database; OpenAPI/Utoipa planned.
 - Frontend: React + TypeScript + Vite + Tailwind CSS; English default with English/Thai switching.
-- Browser-local persistence: IndexedDB; offline sale and sync outbox must commit atomically. Service Worker caches app shell/static assets only.
+- Browser-local persistence: IndexedDB may be used for non-authoritative UI cache only; normal sales and stock are committed directly to the server database. No local offline sales queue is required.
 - Tax: full tax documents and reporting; General Ledger is outside v1. Currency: THB; business timezone: Asia/Bangkok.
 - Stock: simple shared stock. Only Manager may override negative-stock prevention.
 - Product units: configurable catalogue; each product has one base unit and direct product-specific purchase/sale conversion factors. Posted transaction unit/conversion snapshots remain immutable.
@@ -268,6 +270,9 @@ VAT rate, tax-inclusive/exclusive pricing, tax invoice formats and document sequ
 - [x] Add authenticated category and configurable unit list/create/update API.
 - [x] Add product creation/list API with one base unit, direct product-specific unit conversions, optional primary barcode, and retail unit prices.
 - [x] Add atomic stock receipt and adjustment workflows with base-unit movement snapshots and posted-document immutability.
+- [x] Add authenticated product-unit lookup for purchase receiving and stock adjustment forms.
+- [x] Add Manager product-image upload (JPEG/PNG/WebP, 2 MB limit) with persistent Docker volume storage.
+- [x] Add product-scoped percentage/fixed discounts and buy-X-get-Y promotions with server-authoritative checkout calculation.
 - [x] Add English/Thai catalogue and inventory screens for categories, configurable units, products, receiving, adjustments, balances and movements.
 - [x] Apply and verify migrations 007-009 on arttechpos_migration_clean_test; confirm 13/13 migrations, RBAC grants and nine immutable-history triggers.
 - Rules: no conversion chains; never silently round quantities; conversion factors are product-specific; posted movement history is immutable.
@@ -325,7 +330,7 @@ The current implementation does not issue a VAT tax invoice, abbreviated tax inv
 - 2026-12-08 - Added online server-side signed-snapshot verification. The endpoint checks HMAC, persisted payload hash and issue timestamps, exact 24-hour expiry, authenticated user/device binding and current revocation state. The PWA verifies the envelope before writing it to IndexedDB. This is not an offline sale-ingestion endpoint; offline checkout remains disabled.
 - 2026-12-08 - Created isolated arttechpos_offline_verify_test using the verified local PostgreSQL admin credential and app role ownership. Applied 19/19 migrations; schema contains 33 application tables. PostgreSQL integration passed (23/23 Rust tests, including snapshot issue/verify, tamper rejection and post-revocation rejection); fixture cleanup verified zero POS devices and zero snapshot issue rows. Existing arttechpos_migration_clean_test and production data were not modified.
 
-## Phase 5 - Secure offline cashier reauthentication update (2026-12-08)
+## Historical implementation - Secure offline cashier reauthentication (2026-12-08; superseded for v1 checkout by ADR 0012)
 
 Completed foundation:
 - Added webauthn-rs 0.6.2 server-side passkey registration with required user verification.
@@ -341,6 +346,70 @@ Validation passed (2026-12-08):
 - Frontend typecheck, oxlint (0 warnings/0 errors), and production build passed. Vite reports the existing large-chunk advisory (>500 kB).
 - Test cleanup verified zero app users, business/branch fixtures, devices, snapshot issues, passkey registrations and passkey credentials; the baseline not-registered tax configuration remains.
 - git diff --check passed. No production database was accessed and no commit/push was made.
+## Historical implementation - Offline assertion and grant design (2026-12-09; not part of active v1 checkout)
+
+- Added proposed ADR 0010 defining a browser-verifiable server-signed grant bound to the assigned user, enrolled device, active ES256 passkey and persisted catalogue snapshot.
+- Each offline unlock uses a fresh 32-byte challenge generated in memory, a WebAuthn assertion with required user verification, local verification of origin/RP ID/UP+UV flags/signature, and a separate enrolled-device key signature. Challenges and successful sessions are not persisted.
+- IndexedDB rollback is explicitly not treated as a security boundary. The protocol assumes the trusted app origin/runtime is not compromised; server-side sync must re-check grant, snapshot, current revocation and authorization before acknowledging sales.
+- Grant signing uses a dedicated server-only ECDSA P-256 key, separate from AUTH_JWT_SECRET, with a pinned frontend public key and key ID/rotation plan.
+- Scope is ordinary sale creation only. Offline Manager oversell, tax-document issuance and administrative actions remain excluded.
+
+Implementation status:
+- [x] Add dedicated signing-key configuration, grant persistence, issuance API and P-256 signature test vectors. Migration 20261209000100 is applied to the isolated verification database and its SQLx SHA-384 checksum is registered.
+- [x] Implement browser-side grant signature and snapshot binding verification, local WebAuthn assertion verification, fresh challenge handling, and enrolled-device proof. Browser tests cover valid grants, tampered claims/snapshot, expiry, wrong origin/RP ID, unsupported scope, user mismatch and a virtual authenticator.
+- [x] Integrate fresh challenge, required user verification and enrolled-device proof into an in-memory offline unlock flow. Successful unlock state is not persisted.
+- [x] Add Chromium virtual-authenticator E2E coverage for successful user-verified unlock. Grant validation now also enforces exact browser origin and an RP ID valid for the current hostname.
+- [x] Add PostgreSQL-backed Axum API integration coverage using isolated P-256 fixture keys. Verify signed payload, raw P-256 signature, user/device/passkey/snapshot binding, scope, expiry cap, cache-control, persisted grant row/hash and rejection after passkey revocation.
+- [x] Add negative WebAuthn assertion tests for missing UV, altered challenge, altered signature and wrong credential. The verifier is extracted into a directly testable function and is also exercised by the Chromium virtual-authenticator happy-path test.
+- [x] Define ADR 0011 for device-signed offline sale events, grant/snapshot/device/passkey/user revalidation, transactional idempotency, durable acknowledgements, retry/backoff and explicit reconciliation.
+- [x] Add initial offline_sale_ingestion persistence migration with device-scoped event identity, payload fingerprint, unique sale binding and durable acknowledgement storage. Migration applied and verified in isolated arttechpos_offline_verify_test; SQLx migration ledger entry and SHA-384 checksum registered and verified. API integration now verifies transactional ingestion and replay.
+- [x] Persist the exact signed catalogue snapshot JSON and VAT-registration metadata in offline_snapshot_issue; compare current product identity, sellable unit, precision, conversion factor, active price and business VAT-registration state before accepting an offline sale. Missing/changed snapshot data fails closed with HTTP 409.
+- [x] Implement grant- and device-proof-verified POST /api/v1/sync/sales; revalidate persisted grant, user, permission, assigned device, passkey and snapshot under row locks. The endpoint does not require or persist a bearer token.
+- [x] Extract shared authoritative checkout logic and execute sale, stock movement, and durable offline acknowledgement in one PostgreSQL transaction. Offline path cannot use Manager negative-stock override and never accepts client prices, tax, stock, product descriptions or unit conversions.
+- [x] Add device-scoped event idempotency, stable event ID/payload fingerprint, changed-payload HTTP 409, durable acknowledgement and replay indicator.
+- [x] Implement IndexedDB device-scoped sync queue, atomic event claiming, exponential backoff with jitter, acknowledgement matching, and blocked-event preservation. Coordinator is implemented but not yet wired to an offline checkout UI.
+- [x] Validate the isolated PostgreSQL API path for successful ingestion, concurrent duplicate delivery, durable replay, changed-payload conflict, invalid device signature, revoked passkey, revoked device/grant, inactive user, expired snapshot, cashier oversell rejection and rollback/no acknowledgement on stock conflict.
+- [x] Inject an acknowledgement-table persistence failure and verify the sale row, stock balance/movement and acknowledgement all roll back atomically.
+- [x] Verify stale price, case-to-base conversion, product identity and business VAT-registration changes are rejected with HTTP 409 and no durable acknowledgement.
+- [x] Verify genuine grant expiry and acknowledgement recovery: accept a sale under a 3-second grant, recover its exact acknowledgement after expiry without creating a duplicate, and reject a new event with the expired grant (HTTP 403, no acknowledgement). Isolated PostgreSQL API integration passed.
+- [x] Add browser E2E coverage for transient retry, no bearer-token transmission, matching acknowledgement, atomic local transition to synced/acknowledged, and WebAuthn rejection for missing UV, wrong credential, altered challenge/signature, wrong origin, cross-origin assertion and wrong RP ID.
+
 Still blocked:
-- Local WebAuthn assertion verification, asymmetric offline authorization grant, recovery UI, and full end-to-end authenticator tests are not complete.
+- Browser grant verification, virtual-authenticator positive/negative tests, offline sync retry/ack E2E, and grant/sale-ingestion API integration (including post-expiry acknowledgement recovery) pass against isolated arttechpos_offline_verify_test using test-only signing material. The code-level review is documented in docs/security/offline-pos-security-review.md; physical authenticator testing and final security sign-off remain outstanding.
+- Production/dev-environment issuance remains disabled until an operator configures the dedicated P-256 private key in the backend secret environment and pins its public coordinates in the frontend as `VITE_OFFLINE_GRANT_PUBLIC_KEYS`. The integration test uses a test-only key and does not generate or write any real signing secret.
+- Before wiring offline checkout: enforce grant-expiry and idle-timeout on the in-memory unlock session, require that live session for sale creation, complete the physical authenticator matrix, and sign off production key custody/rotation plus the security review.
 - Offline checkout, offline tax documents and offline Manager oversell remain disabled.
+
+
+## Local Server + LAN operating model (2026-12-10)
+
+- Accepted decision: one computer hosts the application server and PostgreSQL database; it may also be used as a POS terminal.
+- Other POS terminals open the same web application using the server's reserved LAN IP. All clients use the same PostgreSQL database through the API.
+- Authentication is the existing Username/Password login and server-managed session. Passkey/WebAuthn, device enrollment, signed offline grants, and browser-local offline sale queues are not required for normal checkout.
+- The API already defaults to `APP_HOST=0.0.0.0`; the Vite development server is configured to listen on `0.0.0.0:5173` and proxy API/health requests to the backend.
+- PostgreSQL remains bound to localhost and is not exposed directly to LAN clients.
+- Internet failure is tolerated while the server and LAN are running. Server failure stops checkout on all clients; backup/restore and UPS planning are the recovery controls.
+- Earlier offline device/passkey/grant/sync work is retained as dormant historical code and migration history for now, but its management panels are removed from the normal POS workspace. It is not part of the active checkout path.
+- Remaining work: package the production frontend and API behind one same-origin LAN endpoint, document Windows firewall/static-IP setup, and test simultaneous sales from multiple browsers.
+
+- 2026-12-10 - Accepted ADR 0012 for a single local server with multiple LAN browser clients and Username/Password session login. Vite now binds to 0.0.0.0:5173 and proxies API/health to the local backend; the offline device/passkey/snapshot panels were removed from the normal workspace. User .env APP_HOST was verified as 0.0.0.0; .env was not modified. Frontend typecheck, lint, production build, and Playwright E2E (11/11) passed. LAN access from a separate physical client and production same-origin hosting remain to be verified/implemented.
+
+
+## Docker Compose deployment foundation (2026-12-10)
+
+- Added a multi-stage Dockerfile that builds the React production bundle and Rust API/migration/bootstrap binaries into one runtime image.
+- Added deploy/docker/compose.yaml with separate PostgreSQL 18, application, and one-shot migration services. PostgreSQL uses a named persistent volume and is not published to the host/LAN.
+- Added a production environment template, backup/restore scripts, Docker build context exclusions, and deployment instructions.
+- API serves the built frontend from the same origin; unknown API paths return 404 rather than the SPA document.
+- Validation: cargo check --workspace passed; cargo test --workspace passed (30 tests); frontend typecheck, lint, and production build passed; Docker Compose config validation passed.
+- Limitation: Docker CLI configuration could be validated, but Docker Engine was unavailable, so image build/container startup and LAN browser validation remain pending.
+- No production database was accessed or changed. No secrets were written to the environment file. No commit or push was performed.
+
+
+## Customer-facing Dual Screen (2026-12-11)
+
+- [x] Use a same-computer `/customer-display` window and browser `BroadcastChannel` for the current POS + second-monitor setup.
+- [x] Keep display presentation separate from transport behind `CustomerDisplayTransport`; current adapter remains local-only.
+- [ ] Future option: add an authenticated LAN relay adapter for a separate tablet/customer display, only when requested; do not add server traffic to local dual-screen mode.
+- [x] Add dedicated customer-facing promotion/advertising regions separate from the live basket and amount due. Campaign management/content uploads remain future work.
+- Decision recorded in ADR 0013.

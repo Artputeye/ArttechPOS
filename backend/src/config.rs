@@ -1,10 +1,12 @@
 use anyhow::{Context, bail};
+use std::path::PathBuf;
 use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub host: String,
     pub port: u16,
+    pub web_dir: PathBuf,
     pub database_url: String,
     pub database_max_connections: u32,
     pub auth_jwt_secret: String,
@@ -17,12 +19,19 @@ pub struct AppConfig {
     pub auth_login_lockout_seconds: i64,
     pub auth_trusted_proxy_ips: Vec<ipnet::IpNet>,
     pub webauthn: Option<Webauthn>,
+    pub webauthn_rp_id: Option<String>,
+    pub webauthn_rp_origin: Option<String>,
+    pub offline_grant_signing_key: Option<[u8; 32]>,
+    pub offline_grant_key_id: Option<String>,
 }
 
 impl AppConfig {
     pub fn from_env() -> anyhow::Result<Self> {
         let host = std::env::var("APP_HOST").unwrap_or_else(|_| "0.0.0.0".to_owned());
         let port = parse_env("APP_PORT", 8080_u16)?;
+        let web_dir = std::env::var_os("APP_WEB_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("web"));
         let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL must be set")?;
         let database_max_connections = parse_env("DATABASE_MAX_CONNECTIONS", 10_u32)?;
         let auth_jwt_secret = std::env::var("AUTH_JWT_SECRET")
@@ -36,6 +45,10 @@ impl AppConfig {
         let auth_login_lockout_seconds = parse_env("AUTH_LOGIN_LOCKOUT_SECONDS", 900_i64)?;
         let auth_trusted_proxy_ips = parse_trusted_proxy_ips()?;
         let webauthn = parse_webauthn_config()?;
+        let webauthn_rp_id = std::env::var("WEBAUTHN_RP_ID").ok();
+        let webauthn_rp_origin = std::env::var("WEBAUTHN_RP_ORIGIN").ok();
+        let (offline_grant_signing_key, offline_grant_key_id) =
+            parse_offline_grant_signing_config()?;
 
         if database_max_connections == 0 {
             bail!("DATABASE_MAX_CONNECTIONS must be greater than zero");
@@ -57,6 +70,7 @@ impl AppConfig {
         Ok(Self {
             host,
             port,
+            web_dir,
             database_url,
             database_max_connections,
             auth_jwt_secret,
@@ -69,7 +83,45 @@ impl AppConfig {
             auth_login_lockout_seconds,
             auth_trusted_proxy_ips,
             webauthn,
+            webauthn_rp_id,
+            webauthn_rp_origin,
+            offline_grant_signing_key,
+            offline_grant_key_id,
         })
+    }
+}
+
+fn parse_offline_grant_signing_config() -> anyhow::Result<(Option<[u8; 32]>, Option<String>)> {
+    parse_offline_grant_signing_config_values(
+        std::env::var("OFFLINE_GRANT_SIGNING_KEY").ok().as_deref(),
+        std::env::var("OFFLINE_GRANT_KEY_ID").ok().as_deref(),
+    )
+}
+
+fn parse_offline_grant_signing_config_values(
+    key: Option<&str>,
+    key_id: Option<&str>,
+) -> anyhow::Result<(Option<[u8; 32]>, Option<String>)> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    match (key, key_id) {
+        (None, None) => Ok((None, None)),
+        (Some(encoded), Some(id)) => {
+            if id.trim().is_empty() || id.len() > 64 {
+                bail!("OFFLINE_GRANT_KEY_ID must contain 1 to 64 non-whitespace characters");
+            }
+            let bytes = URL_SAFE_NO_PAD
+                .decode(encoded.trim())
+                .context("OFFLINE_GRANT_SIGNING_KEY must be base64url without padding")?;
+            let secret: [u8; 32] = bytes.try_into().map_err(|_| {
+                anyhow::anyhow!("OFFLINE_GRANT_SIGNING_KEY must decode to exactly 32 bytes")
+            })?;
+            p256::ecdsa::SigningKey::from_slice(&secret)
+                .context("OFFLINE_GRANT_SIGNING_KEY must be a valid P-256 private scalar")?;
+            Ok((Some(secret), Some(id.to_owned())))
+        }
+        _ => {
+            bail!("OFFLINE_GRANT_SIGNING_KEY and OFFLINE_GRANT_KEY_ID must be configured together")
+        }
     }
 }
 
@@ -141,6 +193,40 @@ fn parse_trusted_proxy_ips_value(value: &str) -> anyhow::Result<Vec<ipnet::IpNet
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_grant_signing_config_is_optional_only_when_both_values_are_absent() {
+        assert_eq!(
+            parse_offline_grant_signing_config_values(None, None).unwrap(),
+            (None, None)
+        );
+        assert!(parse_offline_grant_signing_config_values(Some("AQ"), None).is_err());
+        assert!(parse_offline_grant_signing_config_values(None, Some("key-1")).is_err());
+    }
+
+    #[test]
+    fn offline_grant_signing_config_validates_key_encoding_and_scalar() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let valid_scalar =
+            URL_SAFE_NO_PAD.encode([0u8; 31].into_iter().chain([1]).collect::<Vec<_>>());
+        let parsed =
+            parse_offline_grant_signing_config_values(Some(&valid_scalar), Some("grant-key-1"))
+                .unwrap();
+        assert!(parsed.0.is_some());
+        assert_eq!(parsed.1.as_deref(), Some("grant-key-1"));
+        assert!(
+            parse_offline_grant_signing_config_values(Some("not-base64!"), Some("key-1")).is_err()
+        );
+        assert!(parse_offline_grant_signing_config_values(Some("AQ"), Some("key-1")).is_err());
+        assert!(
+            parse_offline_grant_signing_config_values(
+                Some(&URL_SAFE_NO_PAD.encode([0u8; 32])),
+                Some("key-1")
+            )
+            .is_err()
+        );
+        assert!(parse_offline_grant_signing_config_values(Some(&valid_scalar), Some(" ")).is_err());
+    }
 
     #[test]
     fn trusted_proxy_networks_accept_explicit_ipv4_and_ipv6_ranges() {

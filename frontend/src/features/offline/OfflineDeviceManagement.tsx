@@ -127,7 +127,7 @@ export function OfflineDeviceManagement({ accessToken }: Props) {
             {users.map(user => <option key={user.id} value={user.id}>{user.display_name} ({user.username})</option>)}
           </select>
         </label>
-        <button type="submit" disabled={saving || !users.length || !displayName.trim()} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-300">
+        <button type="submit" disabled={saving || !users.length || !displayName.trim()} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-slate-300">
           {saving ? t('offline.enrolling') : t('offline.enrollDevice')}
         </button>
       </form>

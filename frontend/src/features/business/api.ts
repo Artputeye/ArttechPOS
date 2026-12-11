@@ -61,7 +61,7 @@ export interface BusinessSetupResponse {
 }
 
 async function request<T>(accessToken: string, body?: BusinessSetupPayload): Promise<T> {
-  const response = await fetch('/api/v1/business/', {
+  const response = await fetch('/api/v1/business', {
     method: body ? 'PUT' : 'GET',
     credentials: 'same-origin',
     headers: {
@@ -71,12 +71,18 @@ async function request<T>(accessToken: string, body?: BusinessSetupPayload): Pro
     ...(body ? { body: JSON.stringify(body) } : {}),
   })
   if (!response.ok) {
-    let message = 'Request failed'
+    let message = `Request failed (HTTP ${response.status})`
     try {
-      const error = (await response.json()) as { message?: string }
-      if (error.message) message = error.message
+      const error = (await response.json()) as {
+        code?: string
+        message?: string
+        error?: { code?: string; message?: string }
+      }
+      const detail = error.message ?? error.error?.message
+      const code = error.code ?? error.error?.code
+      if (detail) message = code ? `${detail} (${code}, HTTP ${response.status})` : `${detail} (HTTP ${response.status})`
     } catch {
-      // Keep a generic message for non-JSON errors.
+      // Keep the HTTP status visible for non-JSON errors.
     }
     throw new AuthApiError(message, response.status)
   }
@@ -85,4 +91,4 @@ async function request<T>(accessToken: string, body?: BusinessSetupPayload): Pro
 
 export const loadBusinessSetup = (token: string) => request<BusinessSetupResponse>(token)
 export const saveBusinessSetup = (token: string, payload: BusinessSetupPayload) =>
-  request<BusinessSetupResponse>(token, payload)
+  request<BusinessSetupResponse>(token, { ...payload, business: { ...payload.business, tax_id: payload.business.tax_id.replace(/[\\s-]/g, ''), vat_registered: false } })

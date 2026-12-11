@@ -327,6 +327,9 @@ async fn save_setup(
     Json(mut request): Json<SaveBusinessSetupRequest>,
 ) -> Result<Json<BusinessSetupResponse>, (StatusCode, Json<ApiError>)> {
     let actor = authorize(&state, &headers, "business.update").await?;
+    // This business is not VAT-registered. Do not allow the profile form/API to
+    // accidentally enable VAT registration; tax status is managed separately.
+    request.business.vat_registered = false;
     if !validate_request(&mut request) {
         return Err(ApiError::invalid());
     }

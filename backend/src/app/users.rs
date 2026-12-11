@@ -176,7 +176,7 @@ async fn create_user(
         || !(1..=160).contains(&display_name.chars().count())
         || email.is_some_and(|value| value.len() > 254 || !value.contains('@'))
         || !validate_role(&input.role_code)
-        || !(12..=128).contains(&input.temporary_password.chars().count())
+        || !(8..=128).contains(&input.temporary_password.chars().count())
     {
         return Err(ApiError::response(
             StatusCode::BAD_REQUEST,

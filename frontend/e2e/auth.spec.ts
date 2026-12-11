@@ -190,7 +190,7 @@ test('Manager can configure the business identity and its operating branch', asy
       body: JSON.stringify(managerSession),
     })
   })
-  await page.route('**/api/v1/business/', async (route) => {
+  await page.route('**/api/v1/business', async (route) => {
     if (route.request().method() === 'GET') {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ configured: false, business: null, branch: null }) })
       return
@@ -238,17 +238,17 @@ test('Manager can configure the business identity and its operating branch', asy
   await page.getByLabel('Username or email').fill('e2e.manager')
   await page.getByLabel('Password').fill('e2e-password-not-real')
   await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Business & branch' }).click()
   await expect(page.getByRole('heading', { name: 'Business profile & branch' })).toBeVisible()
   await page.getByLabel('Registered legal name').fill('Arttech Retail Co., Ltd.')
   await page.getByLabel('Trading name').fill('ARTTECH')
-  await page.getByLabel('13-digit tax identification number').fill('1234567890123')
+  await page.getByLabel('13-digit tax identification number').fill('1-2345-67890-12-3')
   await page.getByLabel('Address', { exact: true }).first().fill('1 Test Road')
   await page.getByLabel('Branch code').fill('00000')
   await page.getByLabel('Branch name').fill('Head Office')
-  await page.getByLabel('Registered for VAT').check()
   await page.getByRole('button', { name: 'Save business settings' }).click()
   await expect(page.getByRole('status')).toHaveText('Business and branch settings saved.')
-  expect(savedPayload.value?.business).toMatchObject({ legal_name: 'Arttech Retail Co., Ltd.', tax_id: '1234567890123', vat_registered: true })
+  expect(savedPayload.value?.business).toMatchObject({ legal_name: 'Arttech Retail Co., Ltd.', tax_id: '1234567890123', vat_registered: false })
   expect(savedPayload.value?.branch).toMatchObject({ branch_code: '00000', name: 'Head Office', is_head_office: true })
 })
 
@@ -365,8 +365,9 @@ test('completes a POS sale with split tender and refreshes recent sales', async 
   await page.getByLabel('Username or email').fill('e2e.manager')
   await page.getByLabel('Password').fill('test-password')
   await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Point of sale' }).click()
 
-  await expect(page.getByRole('heading', { name: 'Sales terminal' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Sales terminal', level: 2 })).toBeVisible()
   await page.getByRole('button', { name: /Integration Beer/ }).click()
   await expect(page.getByText('Current sale')).toBeVisible()
   await page.getByRole('button', { name: 'Add split payment' }).click()
@@ -443,6 +444,7 @@ test('Manager can review and version VAT registration settings without backdatin
   await page.getByLabel('Username or email').fill('e2e.manager')
   await page.getByLabel('Password').fill('e2e-password-not-real')
   await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Tax' }).click()
 
   await expect(page.getByRole('heading', { name: 'Tax registration' })).toBeVisible()
   await expect(page.locator('span').filter({ hasText: /^Not VAT registered$/ })).toBeVisible()
@@ -451,4 +453,199 @@ test('Manager can review and version VAT registration settings without backdatin
   await page.getByRole('button', { name: 'Save new version' }).click()
   await expect(page.getByRole('status')).toHaveText('Tax configuration version saved.')
   await expect(page.locator('span').filter({ hasText: /^VAT registered$/ })).toBeVisible()
+})
+
+test('renders the standalone customer display in Thai and receives live cart updates', async ({ page, context }) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem('arttechpos.language', 'th')
+  })
+  await page.route('**/api/v1/auth/refresh', rejectInitialRefresh)
+  await page.goto('/customer-display')
+
+  await expect(page.getByRole('heading', { name: 'รายการสินค้าของคุณ' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'ยินดีต้อนรับ' })).toBeVisible()
+  await expect(page.getByText('รายการสินค้าจะแสดงที่นี่เมื่อพนักงานเพิ่มสินค้าลงในรายการขาย')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'พบกับข้อเสนอสุดพิเศษได้ที่นี่' })).toBeVisible()
+  await expect(page.getByText('พื้นที่นี้พร้อมสำหรับแสดงภาพโฆษณาและแคมเปญของร้านค้า')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'ออกจากระบบ' })).toHaveCount(0)
+  await expect(page.locator('html')).toHaveAttribute('lang', 'th')
+
+  const sender = await context.newPage()
+  await sender.route('**/api/v1/auth/refresh', rejectInitialRefresh)
+  await sender.goto('/customer-display')
+  await sender.evaluate(() => {
+    const channel = new BroadcastChannel('arttechpos.customer-display.v1')
+    channel.postMessage({
+      type: 'snapshot',
+      snapshot: {
+        currency: 'THB',
+        total: 20,
+        lines: [{ name: 'Test customer item', unit: 'ชิ้น', quantity: '2', unitPrice: 10, lineTotal: 20 }],
+      },
+    })
+    channel.close()
+  })
+  await expect(page.getByText('Test customer item')).toBeVisible()
+  await expect(page.getByText(/20\.00/).last()).toBeVisible()
+})
+
+test('Manager can create a customer display promotion campaign', async ({ page }) => {
+  const managerSession = {
+    ...session,
+    user: { ...session.user, permissions: ['promotions.read', 'promotions.create', 'catalogue.read'] },
+  }
+  const created: { value: Record<string, unknown> | null } = { value: null }
+  await page.route('**/api/v1/auth/refresh', rejectInitialRefresh)
+  await page.route('**/api/v1/auth/login', async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'set-cookie': 'arttechpos_refresh=promotion-cookie; HttpOnly; SameSite=Strict; Path=/api/v1/auth' },
+      body: JSON.stringify(managerSession),
+    })
+  })
+  await page.route('**/api/v1/catalogue/products', async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{
+      id: 'product-e2e-id', category_id: null, sku: 'TEST-001', name: 'Test product', description: null,
+      product_type: 'stock', base_unit_id: 'unit-e2e-id', base_unit_code: 'EA', base_unit_name: 'Each',
+      cost_price: '10', track_stock: true, is_active: true, quantity_on_hand: '10', image_url: null,
+    }]) })
+  })
+  await page.route('**/api/v1/promotions/', async route => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(created.value ? [created.value] : []) })
+      return
+    }
+    const payload = route.request().postDataJSON() as Record<string, unknown>
+    created.value = {
+      id: 'promotion-e2e-id',
+      ...payload,
+      discount_value: null,
+      minimum_subtotal: '0',
+      priority: 0,
+      is_active: true,
+    }
+    await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(created.value) })
+  })
+
+  await page.goto('/')
+  await page.getByLabel('Username or email').fill('e2e.manager')
+  await page.getByLabel('Password').fill('e2e-password-not-real')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Promotions' }).click()
+  await expect(page.getByRole('heading', { name: 'Promotions', exact: true })).toBeVisible()
+  await page.getByLabel('Campaign title').fill('Weekend special')
+  await page.getByLabel('Description').fill('Fresh offers for this weekend')
+  await page.getByRole('button', { name: 'Save promotion' }).click()
+  await expect(page.getByRole('status')).toHaveText('Promotion saved.')
+  await expect(page.getByText('Weekend special')).toBeVisible()
+  expect(created.value).toMatchObject({ promotion_type: 'display', title: 'Weekend special', is_active: true })
+
+  await page.getByLabel('Promotion type').selectOption('bogo')
+  await page.getByLabel('Campaign title').fill('Buy one get one')
+  await page.getByLabel('Applies to product').selectOption('product-e2e-id')
+  await page.getByLabel('Buy quantity').fill('1')
+  await page.getByLabel('Free quantity').fill('1')
+  await page.getByRole('button', { name: 'Save promotion' }).click()
+  await expect(page.getByRole('status')).toHaveText('Promotion saved.')
+  expect(created.value).toMatchObject({ promotion_type: 'bogo', title: 'Buy one get one', product_id: 'product-e2e-id', buy_quantity: '1', get_quantity: '1' })
+})
+
+
+test('Manager can receive stock after product units load', async ({ page }) => {
+  const managerSession = {
+    ...session,
+    user: { ...session.user, permissions: ['inventory.read', 'inventory.manage', 'catalogue.read'] },
+  }
+  const receipt = { id: 'receipt-e2e-id', receipt_no: 'RCV-E2E-001', status: 'posted' }
+  await page.route('**/api/v1/auth/refresh', rejectInitialRefresh)
+  await page.route('**/api/v1/auth/login', async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'set-cookie': 'inventory-cookie=1; HttpOnly; SameSite=Strict; Path=/api/v1/auth' }, body: JSON.stringify(managerSession) })
+  })
+  await page.route('**/api/v1/catalogue/products', async route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify([{ id: 'product-stock-1', sku: 'STOCK-1', name: 'Test stock item', track_stock: true, is_active: true }]),
+  }))
+  await page.route('**/api/v1/catalogue/products/product-stock-1/units', async route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify([{ id: 'product-unit-1', unit_id: 'unit-1', unit_code: 'EA', unit_name: 'Each', decimal_places: 0, conversion_factor: '1', can_purchase: true, can_sell: true, is_base_unit: true }]),
+  }))
+  await page.route('**/api/v1/inventory/balances', async route => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }))
+  await page.route('**/api/v1/inventory/movements', async route => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }))
+  await page.route('**/api/v1/inventory/receipts', async route => {
+    expect(route.request().method()).toBe('POST')
+    await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(receipt) })
+  })
+
+  await page.goto('/')
+  await page.getByLabel('Username or email').fill('e2e.manager')
+  await page.getByLabel('Password').fill('e2e-password-not-real')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Inventory' }).click()
+  const postReceipt = page.getByRole('button', { name: 'Post receipt' })
+  await expect(postReceipt).toBeEnabled()
+  await page.getByLabel('Quantity').first().fill('5')
+  await postReceipt.click()
+  await expect(page.getByRole('status')).toHaveText('Receipt RCV-E2E-001 posted.')
+})
+
+test('Manager can upload a product image while creating a product', async ({ page }) => {
+  const managerSession = {
+    ...session,
+    user: { ...session.user, permissions: ['catalogue.read', 'catalogue.manage'] },
+  }
+  const product: Record<string, unknown> = {
+    id: 'product-image-e2e', category_id: null, sku: 'IMG-001', name: 'Image test product', description: null,
+    product_type: 'stock', base_unit_id: 'unit-image-e2e', base_unit_code: 'EA', base_unit_name: 'Each',
+    cost_price: '10', base_price: '20', track_stock: true, is_active: true, quantity_on_hand: '0', image_url: null,
+  }
+  await page.route('**/api/v1/auth/refresh', rejectInitialRefresh)
+  await page.route('**/api/v1/auth/login', async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'set-cookie': 'catalogue-cookie=1; HttpOnly; SameSite=Strict; Path=/api/v1/auth' }, body: JSON.stringify(managerSession) })
+  })
+  await page.route('**/api/v1/catalogue/categories', async route => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }))
+  await page.route('**/api/v1/catalogue/units', async route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify([{ id: 'unit-image-e2e', code: 'EA', name: 'Each', decimal_places: 0, is_active: true, sort_order: 0 }]),
+  }))
+  await page.route('**/api/v1/catalogue/products', async route => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(product.image_url ? [product] : []) })
+      return
+    }
+    await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(product) })
+  })
+  await page.route('**/api/v1/catalogue/products/product-image-e2e', async route => {
+    expect(route.request().method()).toBe('PUT')
+    const body = route.request().postDataJSON() as Record<string, unknown>
+    Object.assign(product, body)
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(product) })
+  })
+  await page.route('**/api/v1/catalogue/products/product-image-e2e/image', async route => {
+    expect(route.request().method()).toBe('POST')
+    product.image_url = '/uploads/products/e2e-image.png'
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ image_url: product.image_url }) })
+  })
+
+  await page.goto('/')
+  await page.getByLabel('Username or email').fill('e2e.manager')
+  await page.getByLabel('Password').fill('e2e-password-not-real')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Catalogue' }).click()
+  await page.getByLabel('SKU').fill('IMG-001')
+  await page.getByLabel('Product name').fill('Image test product')
+  await page.getByLabel('Base-unit selling price (THB)').fill('20')
+  await page.getByLabel('Cost price (THB)').fill('10')
+  await page.getByLabel('Product image').setInputFiles({
+    name: 'product.png', mimeType: 'image/png',
+    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  })
+  await page.getByRole('button', { name: 'Create product' }).click()
+  await expect(page.getByRole('status')).toHaveText('Product created.')
+  await expect(page.getByAltText('Image test product')).toBeVisible()
+  await page.getByRole('button', { name: 'Edit' }).click()
+  await page.getByLabel('Product name').last().fill('Updated image test product')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Updated image test product')).toBeVisible()
+  await expect(page.getByRole('status')).toHaveText('Product details updated.')
 })

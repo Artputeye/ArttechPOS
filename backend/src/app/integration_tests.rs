@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use p256::ecdsa::{SigningKey, signature::Signer};
+use p256::ecdsa::{
+    SigningKey,
+    signature::{Signer, Verifier},
+};
 
 use axum::{
     body::{Body, to_bytes},
@@ -9,6 +12,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use serde_json::{Value, json};
+use sha2::Digest;
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -140,7 +144,7 @@ async fn postgres_authentication_and_rbac_integration() {
             .nest("/api/v1/business", super::business::router())
             .nest("/api/v1/catalogue", super::catalogue::router())
             .nest("/api/v1/inventory", super::inventory::router())
-            .nest("/api/v1/offline", super::offline::router().merge(super::offline_passkeys::router()))
+            .nest("/api/v1/offline", super::offline::router().merge(super::offline_passkeys::router()).merge(super::offline_grants::router()))
             .nest("/api/v1/sales", super::sales::router().merge(super::sales_adjustments::router()))
             .nest("/api/v1/tax", super::tax::router())
             .nest("/api/v1/sync", super::sync::router())
@@ -163,6 +167,10 @@ async fn postgres_authentication_and_rbac_integration() {
                         .build()
                         .unwrap(),
                 ),
+                webauthn_rp_id: Some("localhost".into()),
+                webauthn_rp_origin: Some("http://localhost:5173".into()),
+                offline_grant_signing_key: Some(SigningKey::from_slice(&[2_u8; 32]).unwrap()),
+                offline_grant_key_id: Some("integration-offline-grant-v1".into()),
             });
 
         let probe_name = format!("it-rate-probe-{suffix}");
@@ -256,7 +264,7 @@ async fn postgres_authentication_and_rbac_integration() {
                 "business": {
                     "legal_name": "Integration Test Retail Co., Ltd.",
                     "trade_name": "Integration Shop",
-                    "tax_id": "1234567890123",
+                    "tax_id": "1-2345-67890-12-3",
                     "head_office_code": "00000",
                     "address_line": "1 Test Road",
                     "subdistrict": "Test",
@@ -385,9 +393,18 @@ async fn postgres_authentication_and_rbac_integration() {
         let product_body = json_body(product_response).await?;
         let product_id = Uuid::parse_str(product_body["id"].as_str().unwrap())?;
         inventory_product_id = Some(product_id);
-        let case_mapping_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM product_unit WHERE product_id=$1 AND unit_id='00000000-0000-4000-8000-000000000203' AND is_active=TRUE"
-        ).bind(product_id).fetch_one(&pool).await?;
+        let product_units_response = get_json_auth(
+            &app,
+            &format!("/api/v1/catalogue/products/{product_id}/units"),
+            &access,
+        ).await;
+        assert_eq!(product_units_response.status(), StatusCode::OK);
+        let product_units = json_body(product_units_response).await?;
+        let case_mapping_id = Uuid::parse_str(
+            product_units.as_array().unwrap().iter()
+                .find(|unit| unit["unit_code"] == "CASE")
+                .unwrap()["id"].as_str().unwrap()
+        )?;
 
         let receipt_response = post_json_auth(
             &app,
@@ -440,6 +457,26 @@ async fn postgres_authentication_and_rbac_integration() {
         let bottle_mapping_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM product_unit WHERE product_id=$1 AND is_base_unit=TRUE AND is_active=TRUE"
         ).bind(product_id).fetch_one(&pool).await?;
+        let promotion_response = post_json_auth(
+            &app,
+            "/api/v1/promotions/",
+            json!({
+                "promotion_type": "percent",
+                "title": "Integration 10 percent",
+                "description": "Server-side discount verification",
+                "discount_value": "10",
+                "minimum_subtotal": "500",
+                "starts_at": "2026-01-01T00:00:00Z",
+                "ends_at": "2030-01-01T00:00:00Z",
+                "priority": 10,
+                "is_active": true
+            }),
+            &access,
+        ).await;
+        assert_eq!(promotion_response.status(), StatusCode::CREATED);
+        let promotion_body = json_body(promotion_response).await?;
+        assert_eq!(promotion_body["promotion_type"], "percent");
+
         let checkout_key = Uuid::new_v4();
         let checkout_payload = json!({
             "idempotency_key": checkout_key,
@@ -448,7 +485,7 @@ async fn postgres_authentication_and_rbac_integration() {
                 {"product_unit_id":bottle_mapping_id,"quantity":"2"}
             ],
             "payments": [
-                {"method":"cash","amount":"500","amount_received":"1000"},
+                {"method":"cash","amount":"418.50","amount_received":"918.50"},
                 {"method":"bank_transfer","amount":"315"}
             ]
         });
@@ -458,20 +495,22 @@ async fn postgres_authentication_and_rbac_integration() {
         let sale_id = Uuid::parse_str(sale_body["sale"]["id"].as_str().unwrap())?;
         assert_eq!(sale_body["sale"]["tax_status"], "not_registered");
         pos_sale_ids.push(sale_id);
-        assert_eq!(sale_body["sale"]["grand_total"].as_str().unwrap().parse::<f64>()?, 815.0);
+        assert_eq!(sale_body["sale"]["grand_total"].as_str().unwrap().parse::<f64>()?, 733.5);
+        assert_eq!(sale_body["sale"]["discount_total"].as_str().unwrap().parse::<f64>()?, 81.5);
+        assert_eq!(sale_body["sale"]["promotion_title_snapshot"], "Integration 10 percent");
         assert_eq!(sale_body["payments"].as_array().unwrap().iter().find(|payment| payment["method"] == "cash").unwrap()["change_amount"].as_str().unwrap().parse::<f64>()?, 500.0);
         assert_eq!(sale_body["payments"].as_array().unwrap().len(), 2);
         let after_sale: String = sqlx::query_scalar("SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1")
             .bind(product_id).fetch_one(&pool).await?;
         assert_eq!(after_sale.parse::<f64>()?, 70.0, "one case and two bottles must deduct 26 bottles");
-        let replay_response = post_json_auth(&app, "/api/v1/sync/sales", checkout_payload.clone(), &access).await;
+        let replay_response = post_json_auth(&app, "/api/v1/sales/checkout", checkout_payload.clone(), &access).await;
         assert_eq!(replay_response.status(), StatusCode::OK);
         let replay_body = json_body(replay_response).await?;
         assert_eq!(replay_body["idempotent_replay"], true);
 
         let mut changed_payload = checkout_payload.clone();
         changed_payload["lines"][0]["quantity"] = json!("1.01");
-        let changed_replay = post_json_auth(&app, "/api/v1/sync/sales", changed_payload, &access).await;
+        let changed_replay = post_json_auth(&app, "/api/v1/sales/checkout", changed_payload, &access).await;
         assert_eq!(changed_replay.status(), StatusCode::CONFLICT);
         let changed_body = json_body(changed_replay).await?;
         assert_eq!(changed_body["code"], "idempotency_key_reused");
@@ -481,6 +520,80 @@ async fn postgres_authentication_and_rbac_integration() {
         let sale_movement: String = sqlx::query_scalar("SELECT SUM(quantity_delta)::text FROM stock_movement WHERE source_type='pos_sale' AND source_id=$1")
             .bind(sale_id).fetch_one(&pool).await?;
         assert_eq!(sale_movement.parse::<f64>()?, -26.0);
+
+        let bogo_one = post_json_auth(
+            &app,
+            "/api/v1/promotions/",
+            json!({
+                "promotion_type": "bogo",
+                "title": "Integration buy one get one",
+                "product_id": product_id,
+                "buy_quantity": "1",
+                "get_quantity": "1",
+                "starts_at": "2026-01-01T00:00:00Z",
+                "ends_at": "2030-01-01T00:00:00Z",
+                "priority": 20,
+                "is_active": true
+            }),
+            &access,
+        ).await;
+        assert_eq!(bogo_one.status(), StatusCode::CREATED);
+        let bogo_one_body = json_body(bogo_one).await?;
+        assert_eq!(bogo_one_body["promotion_type"], "bogo");
+
+        let bogo_one_checkout = post_json_auth(
+            &app,
+            "/api/v1/sales/checkout",
+            json!({
+                "idempotency_key": Uuid::new_v4(),
+                "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"2"}],
+                "payments": [{"method":"cash","amount":"65","amount_received":"65"}]
+            }),
+            &access,
+        ).await;
+        assert_eq!(bogo_one_checkout.status(), StatusCode::CREATED);
+        let bogo_one_sale = json_body(bogo_one_checkout).await?;
+        let bogo_one_id = Uuid::parse_str(bogo_one_sale["sale"]["id"].as_str().unwrap())?;
+        pos_sale_ids.push(bogo_one_id);
+        assert_eq!(bogo_one_sale["sale"]["discount_total"].as_str().unwrap().parse::<f64>()?, 65.0);
+        assert_eq!(bogo_one_sale["sale"]["grand_total"].as_str().unwrap().parse::<f64>()?, 65.0);
+        assert_eq!(bogo_one_sale["sale"]["promotion_title_snapshot"], "Integration buy one get one");
+
+        let bogo_two = post_json_auth(
+            &app,
+            "/api/v1/promotions/",
+            json!({
+                "promotion_type": "bogo",
+                "title": "Integration buy two get one",
+                "product_id": product_id,
+                "buy_quantity": "2",
+                "get_quantity": "1",
+                "starts_at": "2026-01-01T00:00:00Z",
+                "ends_at": "2030-01-01T00:00:00Z",
+                "priority": 30,
+                "is_active": true
+            }),
+            &access,
+        ).await;
+        assert_eq!(bogo_two.status(), StatusCode::CREATED);
+
+        let bogo_two_checkout = post_json_auth(
+            &app,
+            "/api/v1/sales/checkout",
+            json!({
+                "idempotency_key": Uuid::new_v4(),
+                "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"3"}],
+                "payments": [{"method":"cash","amount":"130","amount_received":"130"}]
+            }),
+            &access,
+        ).await;
+        assert_eq!(bogo_two_checkout.status(), StatusCode::CREATED);
+        let bogo_two_sale = json_body(bogo_two_checkout).await?;
+        let bogo_two_id = Uuid::parse_str(bogo_two_sale["sale"]["id"].as_str().unwrap())?;
+        pos_sale_ids.push(bogo_two_id);
+        assert_eq!(bogo_two_sale["sale"]["discount_total"].as_str().unwrap().parse::<f64>()?, 65.0);
+        assert_eq!(bogo_two_sale["sale"]["grand_total"].as_str().unwrap().parse::<f64>()?, 130.0);
+        assert_eq!(bogo_two_sale["sale"]["promotion_title_snapshot"], "Integration buy two get one");
 
         assert_eq!(body["user"]["roles"][0], "manager");
         assert_eq!(body["user"]["password_reset_required"], false);
@@ -795,6 +908,659 @@ async fn postgres_authentication_and_rbac_integration() {
         ).await;
         assert_eq!(snapshot_verify.status(), StatusCode::OK, "Issued snapshot passes server-side signature, hash, ownership and expiry verification");
         assert_eq!(json_body(snapshot_verify).await?["valid"], true);
+
+        // Use isolated, test-only P-256 material to exercise the real grant issuance API.
+        let passkey_signing_key = SigningKey::from_slice(&[3_u8; 32]).unwrap();
+        let passkey_point = passkey_signing_key.verifying_key().to_encoded_point(false);
+        let passkey_credential_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO offline_passkey_credential
+             (id,user_id,device_id,credential_id,passkey,public_key_x,public_key_y)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(passkey_credential_id)
+        .bind(cashier)
+        .bind(device_id)
+        .bind(passkey_credential_id.as_bytes().to_vec())
+        .bind(json!({"test_fixture":true}))
+        .bind(passkey_point.x().unwrap().as_slice())
+        .bind(passkey_point.y().unwrap().as_slice())
+        .execute(&pool)
+        .await?;
+
+        let grant_response = post_json_auth(
+            &app,
+            &format!("/api/v1/offline/devices/{device_id}/grants"),
+            json!({"snapshot_id":snapshot_body["claims"]["snapshot_id"]}),
+            &cashier_access,
+        )
+        .await;
+        assert_eq!(grant_response.status(), StatusCode::OK, "Assigned cashier with a registered passkey can receive an offline grant");
+        assert_eq!(grant_response.headers()[header::CACHE_CONTROL], "no-store");
+        let grant_body = json_body(grant_response).await?;
+        assert_eq!(grant_body["claims"]["user_id"], cashier.to_string());
+        assert_eq!(grant_body["claims"]["device_id"], device_id.to_string());
+        assert_eq!(grant_body["claims"]["snapshot_id"], snapshot_body["claims"]["snapshot_id"]);
+        assert_eq!(grant_body["claims"]["passkey_id"], passkey_credential_id.to_string());
+        assert_eq!(grant_body["claims"]["key_id"], "integration-offline-grant-v1");
+        assert_eq!(grant_body["claims"]["scopes"], json!(["offline.sales.create"]));
+        assert_eq!(grant_body["claims"]["rp_id"], "localhost");
+        assert_eq!(grant_body["claims"]["origin"], "http://localhost:5173");
+
+        let grant_payload = URL_SAFE_NO_PAD.decode(grant_body["signed_payload"].as_str().unwrap())?;
+        let grant_claims_from_payload: Value = serde_json::from_slice(&grant_payload)?;
+        assert_eq!(grant_claims_from_payload, grant_body["claims"], "signed payload must encode the exact returned claims");
+        let grant_signature_bytes = URL_SAFE_NO_PAD.decode(grant_body["signature"].as_str().unwrap())?;
+        assert_eq!(grant_signature_bytes.len(), 64, "P-256 signatures use fixed-width r||s encoding");
+        let grant_signature = p256::ecdsa::Signature::from_slice(&grant_signature_bytes)?;
+        let grant_signing_key = SigningKey::from_slice(&[2_u8; 32]).unwrap();
+        grant_signing_key.verifying_key().verify(&grant_payload, &grant_signature)
+            .expect("browser-pinned public key must verify the issued grant");
+        let grant_expiry = chrono::DateTime::parse_from_rfc3339(
+            grant_body["claims"]["expires_at"].as_str().unwrap(),
+        )?;
+        let grant_issued = chrono::DateTime::parse_from_rfc3339(
+            grant_body["claims"]["issued_at"].as_str().unwrap(),
+        )?;
+        assert!(grant_expiry > grant_issued);
+        assert!(grant_expiry - grant_issued <= chrono::Duration::hours(12));
+        assert!(grant_expiry <= snapshot_expires);
+
+        let persisted_grant: (Uuid, Uuid, Uuid, String, Vec<u8>, Value) = sqlx::query_as(
+            "SELECT user_id,device_id,passkey_credential_id,key_id,payload_hash,payload
+             FROM offline_authorization_grant WHERE id=$1",
+        )
+        .bind(Uuid::parse_str(grant_body["claims"]["grant_id"].as_str().unwrap())?)
+        .fetch_one(&pool)
+        .await?;
+        let expected_payload_hash = sha2::Sha256::digest(&grant_payload).to_vec();
+        assert_eq!(persisted_grant.0, cashier);
+        assert_eq!(persisted_grant.1, device_id);
+        assert_eq!(persisted_grant.2, passkey_credential_id);
+        assert_eq!(persisted_grant.3, "integration-offline-grant-v1");
+        assert_eq!(persisted_grant.4, expected_payload_hash);
+        assert_eq!(persisted_grant.5, grant_body["claims"]);
+
+
+        let snapshot_id = Uuid::parse_str(snapshot_body["claims"]["snapshot_id"].as_str().unwrap())?;
+
+        // Ingest an offline sale through the grant-only endpoint. The device
+        // signature binds the typed checkout payload to the grant and stable event ID.
+        let offline_sale_id = Uuid::new_v4();
+        let offline_occurred_at = chrono::Utc::now().to_rfc3339();
+        let offline_payload = json!({
+            "idempotency_key": offline_sale_id,
+            "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"1"}],
+            "payments": [{"method":"cash","amount":"65","amount_received":"100"}],
+            "occurred_at": offline_occurred_at
+        });
+        let offline_checkout: super::sales::CheckoutInput =
+            serde_json::from_value(offline_payload.clone())?;
+        let offline_checkout_bytes = serde_json::to_vec(&offline_checkout)?;
+        let grant_id = Uuid::parse_str(grant_body["claims"]["grant_id"].as_str().unwrap())?;
+        let offline_message = super::offline_ingestion::offline_sale_signing_message(
+            grant_id,
+            offline_sale_id,
+            &offline_checkout_bytes,
+        );
+        let offline_device_signature: p256::ecdsa::Signature =
+            device_signing_key.sign(&offline_message);
+        let offline_event = json!({
+            "offline_sale_id": offline_sale_id,
+            "payload": offline_payload,
+            "grant": {
+                "claims": grant_body["claims"].clone(),
+                "signature": grant_body["signature"].clone(),
+                "signed_payload": grant_body["signed_payload"].clone()
+            },
+            "device_signature": URL_SAFE_NO_PAD.encode(offline_device_signature.to_bytes())
+        });
+
+
+        let mut invalid_device_event = offline_event.clone();
+        invalid_device_event["device_signature"] = json!(URL_SAFE_NO_PAD.encode([0_u8; 64]));
+        let invalid_device_response =
+            post_json(&app, "/api/v1/sync/sales", invalid_device_event).await;
+        assert_eq!(
+            invalid_device_response.status(),
+            StatusCode::FORBIDDEN,
+            "an invalid enrolled-device signature must be rejected before sale creation"
+        );
+
+        // Every mutable authorization dependency is rechecked at ingestion time.
+        sqlx::query("UPDATE app_user SET is_active=FALSE WHERE id=$1")
+            .bind(cashier).execute(&pool).await?;
+        let inactive_user = post_json(&app, "/api/v1/sync/sales", offline_event.clone()).await;
+        assert_eq!(inactive_user.status(), StatusCode::FORBIDDEN,
+            "an inactive user cannot ingest an offline sale");
+        sqlx::query("UPDATE app_user SET is_active=TRUE WHERE id=$1")
+            .bind(cashier).execute(&pool).await?;
+
+        sqlx::query("UPDATE pos_device SET revoked_at=NOW() WHERE id=$1")
+            .bind(device_id).execute(&pool).await?;
+        let revoked_device = post_json(&app, "/api/v1/sync/sales", offline_event.clone()).await;
+        assert_eq!(revoked_device.status(), StatusCode::FORBIDDEN,
+            "a revoked device cannot ingest an offline sale");
+        sqlx::query("UPDATE pos_device SET revoked_at=NULL WHERE id=$1")
+            .bind(device_id).execute(&pool).await?;
+
+        sqlx::query("UPDATE offline_authorization_grant SET revoked_at=NOW() WHERE id=$1")
+            .bind(grant_id).execute(&pool).await?;
+        let revoked_grant = post_json(&app, "/api/v1/sync/sales", offline_event.clone()).await;
+        assert_eq!(revoked_grant.status(), StatusCode::FORBIDDEN,
+            "a revoked offline grant cannot ingest a sale");
+        sqlx::query("UPDATE offline_authorization_grant SET revoked_at=NULL WHERE id=$1")
+            .bind(grant_id).execute(&pool).await?;
+
+        sqlx::query("UPDATE offline_snapshot_issue SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1")
+            .bind(snapshot_id).execute(&pool).await?;
+        let expired_snapshot = post_json(&app, "/api/v1/sync/sales", offline_event.clone()).await;
+        assert_eq!(expired_snapshot.status(), StatusCode::FORBIDDEN,
+            "an expired catalogue snapshot cannot authorize offline ingestion");
+        sqlx::query("UPDATE offline_snapshot_issue SET expires_at=$2 WHERE id=$1")
+            .bind(snapshot_id)
+            .bind(snapshot_expires.with_timezone(&chrono::Utc))
+            .execute(&pool).await?;
+
+        // A signed snapshot is a price/unit/product/tax contract for the offline UI.
+        let original_price: String = sqlx::query_scalar(
+            "SELECT unit_price::text FROM product_price WHERE product_unit_id=$1 AND valid_from<=NOW() AND (valid_to IS NULL OR valid_to>NOW()) ORDER BY valid_from DESC LIMIT 1",
+        )
+        .bind(bottle_mapping_id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE product_price SET unit_price=unit_price+1 WHERE id=(SELECT id FROM product_price WHERE product_unit_id=$1 AND valid_from<=NOW() AND (valid_to IS NULL OR valid_to>NOW()) ORDER BY valid_from DESC LIMIT 1)",
+        )
+        .bind(bottle_mapping_id)
+        .execute(&pool)
+        .await?;
+        let stale_price = post_json(&app, "/api/v1/sync/sales", offline_event.clone()).await;
+        assert_eq!(stale_price.status(), StatusCode::CONFLICT,
+            "a changed current price must block reconciliation against the old signed snapshot");
+        sqlx::query(
+            "UPDATE product_price SET unit_price=$2::numeric WHERE id=(SELECT id FROM product_price WHERE product_unit_id=$1 AND valid_from<=NOW() AND (valid_to IS NULL OR valid_to>NOW()) ORDER BY valid_from DESC LIMIT 1)",
+        )
+        .bind(bottle_mapping_id)
+        .bind(&original_price)
+        .execute(&pool)
+        .await?;
+
+        let case_stale_id = Uuid::new_v4();
+        let case_stale_payload = json!({
+            "idempotency_key": case_stale_id,
+            "lines": [{"product_unit_id":case_mapping_id,"quantity":"1"}],
+            "payments": [{"method":"cash","amount":"685","amount_received":"685"}],
+            "occurred_at": offline_occurred_at
+        });
+        let case_stale_checkout: super::sales::CheckoutInput =
+            serde_json::from_value(case_stale_payload.clone())?;
+        let case_stale_bytes = serde_json::to_vec(&case_stale_checkout)?;
+        let case_stale_message = super::offline_ingestion::offline_sale_signing_message(
+            grant_id, case_stale_id, &case_stale_bytes,
+        );
+        let case_stale_signature: p256::ecdsa::Signature =
+            device_signing_key.sign(&case_stale_message);
+        let case_stale_event = json!({
+            "offline_sale_id": case_stale_id,
+            "payload": case_stale_payload,
+            "grant": {
+                "claims": grant_body["claims"].clone(),
+                "signature": grant_body["signature"].clone(),
+                "signed_payload": grant_body["signed_payload"].clone()
+            },
+            "device_signature": URL_SAFE_NO_PAD.encode(case_stale_signature.to_bytes())
+        });
+        let original_conversion: String = sqlx::query_scalar(
+            "SELECT conversion_factor::text FROM product_unit WHERE id=$1",
+        )
+        .bind(case_mapping_id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE product_unit SET conversion_factor=conversion_factor+1 WHERE id=$1")
+            .bind(case_mapping_id)
+            .execute(&pool)
+            .await?;
+        let stale_unit = post_json(&app, "/api/v1/sync/sales", case_stale_event).await;
+        assert_eq!(stale_unit.status(), StatusCode::CONFLICT,
+            "a changed case-to-base conversion must block reconciliation against the old signed snapshot");
+        sqlx::query("UPDATE product_unit SET conversion_factor=$2::numeric WHERE id=$1")
+            .bind(case_mapping_id)
+            .bind(&original_conversion)
+            .execute(&pool)
+            .await?;
+
+        let original_product_name: String = sqlx::query_scalar(
+            "SELECT name FROM product WHERE id=$1",
+        )
+        .bind(inventory_product_id.unwrap())
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE product SET name=name || ' updated' WHERE id=$1")
+            .bind(inventory_product_id.unwrap())
+            .execute(&pool)
+            .await?;
+        let stale_product = post_json(&app, "/api/v1/sync/sales", offline_event.clone()).await;
+        assert_eq!(stale_product.status(), StatusCode::CONFLICT,
+            "a changed product identity must block reconciliation against the old signed snapshot");
+        sqlx::query("UPDATE product SET name=$2 WHERE id=$1")
+            .bind(inventory_product_id.unwrap())
+            .bind(&original_product_name)
+            .execute(&pool)
+            .await?;
+
+        let original_vat_registered: bool = sqlx::query_scalar(
+            "SELECT vat_registered FROM business_profile WHERE is_active=TRUE",
+        )
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE business_profile SET vat_registered=NOT vat_registered WHERE is_active=TRUE")
+            .execute(&pool)
+            .await?;
+        let stale_vat = post_json(&app, "/api/v1/sync/sales", offline_event.clone()).await;
+        assert_eq!(stale_vat.status(), StatusCode::CONFLICT,
+            "a changed VAT registration state must block reconciliation against the old signed snapshot");
+        sqlx::query("UPDATE business_profile SET vat_registered=$1 WHERE is_active=TRUE")
+            .bind(original_vat_registered)
+            .execute(&pool)
+            .await?;
+
+        let stale_ack_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM offline_sale_ingestion WHERE offline_sale_id=$1 OR offline_sale_id=$2",
+        )
+        .bind(offline_sale_id)
+        .bind(case_stale_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stale_ack_count, 0,
+            "stale snapshot conflicts must not create sales or durable acknowledgements");
+
+        let (offline_sync_a, offline_sync_b) = tokio::join!(
+            post_json(&app, "/api/v1/sync/sales", offline_event.clone()),
+            post_json(&app, "/api/v1/sync/sales", offline_event.clone()),
+        );
+        let (created_response, replay_response) =
+            match (offline_sync_a.status(), offline_sync_b.status()) {
+                (StatusCode::CREATED, StatusCode::OK) => (offline_sync_a, offline_sync_b),
+                (StatusCode::OK, StatusCode::CREATED) => (offline_sync_b, offline_sync_a),
+                statuses => panic!("concurrent duplicate delivery returned unexpected statuses: {statuses:?}"),
+            };
+        assert_eq!(
+            created_response.headers().get("cache-control").and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "offline sale acknowledgements must not be cached"
+        );
+        let offline_ack = json_body(created_response).await?;
+        let concurrent_replay_ack = json_body(replay_response).await?;
+        assert_eq!(offline_ack["accepted"], true);
+        assert_eq!(offline_ack["idempotent_replay"], false);
+        assert_eq!(concurrent_replay_ack["sale_id"], offline_ack["sale_id"]);
+        assert_eq!(concurrent_replay_ack["idempotent_replay"], true);
+        assert_eq!(offline_ack["offline_sale_id"], offline_sale_id.to_string());
+        assert_eq!(offline_ack["accepted"], true);
+        assert_eq!(offline_ack["idempotent_replay"], false);
+        let offline_sale_id_server = Uuid::parse_str(offline_ack["sale_id"].as_str().unwrap())?;
+        pos_sale_ids.push(offline_sale_id_server);
+        let balance_after_offline: String = sqlx::query_scalar(
+            "SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1",
+        )
+        .bind(inventory_product_id.unwrap())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            balance_after_offline.parse::<f64>()?,
+            69.0,
+            "offline ingestion must use the authoritative unit conversion and deduct one bottle"
+        );
+        let persisted_ack_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM offline_sale_ingestion WHERE device_id=$1 AND offline_sale_id=$2",
+        )
+        .bind(device_id)
+        .bind(offline_sale_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(persisted_ack_count, 1);
+
+        let oversell_event_id = Uuid::new_v4();
+        let oversell_payload = json!({
+            "idempotency_key": oversell_event_id,
+            "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"100"}],
+            "payments": [{"method":"cash","amount":"6500","amount_received":"6500"}],
+            "occurred_at": offline_occurred_at
+        });
+        let oversell_checkout: super::sales::CheckoutInput =
+            serde_json::from_value(oversell_payload.clone())?;
+        let oversell_bytes = serde_json::to_vec(&oversell_checkout)?;
+        let oversell_message = super::offline_ingestion::offline_sale_signing_message(
+            grant_id,
+            oversell_event_id,
+            &oversell_bytes,
+        );
+        let oversell_signature: p256::ecdsa::Signature =
+            device_signing_key.sign(&oversell_message);
+        let oversell_event = json!({
+            "offline_sale_id": oversell_event_id,
+            "payload": oversell_payload,
+            "grant": {
+                "claims": grant_body["claims"].clone(),
+                "signature": grant_body["signature"].clone(),
+                "signed_payload": grant_body["signed_payload"].clone()
+            },
+            "device_signature": URL_SAFE_NO_PAD.encode(oversell_signature.to_bytes())
+        });
+        let offline_oversell =
+            post_json(&app, "/api/v1/sync/sales", oversell_event).await;
+        assert_eq!(
+            offline_oversell.status(),
+            StatusCode::CONFLICT,
+            "offline checkout must never use the Manager negative-stock override"
+        );
+        let oversell_event_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM offline_sale_ingestion WHERE device_id=$1 AND offline_sale_id=$2",
+        )
+        .bind(device_id)
+        .bind(oversell_event_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(oversell_event_count, 0, "a rejected stock conflict must not persist an acknowledgement");
+        let balance_after_oversell: String = sqlx::query_scalar(
+            "SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1",
+        )
+        .bind(inventory_product_id.unwrap())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(balance_after_oversell.parse::<f64>()?, 69.0, "failed offline checkout must roll back stock changes");
+
+        // Issue a grant from a deliberately short-lived snapshot and wait for
+        // its actual signed expiry before attempting ingestion.
+        sqlx::query(
+            "UPDATE offline_snapshot_issue SET expires_at=NOW()+INTERVAL '3 seconds' WHERE id=$1",
+        )
+        .bind(snapshot_id)
+        .execute(&pool)
+        .await?;
+        let short_grant_response = post_json_auth(
+            &app,
+            &format!("/api/v1/offline/devices/{device_id}/grants"),
+            json!({"snapshot_id":snapshot_id}),
+            &cashier_access,
+        )
+        .await;
+        assert_eq!(short_grant_response.status(), StatusCode::OK);
+        let short_grant_body = json_body(short_grant_response).await?;
+        let short_grant_issued = chrono::DateTime::parse_from_rfc3339(
+            short_grant_body["claims"]["issued_at"].as_str().unwrap(),
+        )?;
+        let short_grant_expires = chrono::DateTime::parse_from_rfc3339(
+            short_grant_body["claims"]["expires_at"].as_str().unwrap(),
+        )?;
+        assert!(short_grant_expires > short_grant_issued);
+        assert!(short_grant_expires - short_grant_issued < chrono::Duration::seconds(5));
+        sqlx::query("UPDATE offline_snapshot_issue SET expires_at=$2 WHERE id=$1")
+            .bind(snapshot_id)
+            .bind(snapshot_expires.with_timezone(&chrono::Utc))
+            .execute(&pool)
+            .await?;
+
+        let replay_sale_id = Uuid::new_v4();
+        let replay_payload = json!({
+            "idempotency_key": replay_sale_id,
+            "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"1"}],
+            "payments": [{"method":"cash","amount":"65","amount_received":"65"}],
+            "occurred_at": short_grant_body["claims"]["issued_at"]
+        });
+        let replay_checkout: super::sales::CheckoutInput =
+            serde_json::from_value(replay_payload.clone())?;
+        let replay_checkout_bytes = serde_json::to_vec(&replay_checkout)?;
+        let short_grant_id = Uuid::parse_str(
+            short_grant_body["claims"]["grant_id"].as_str().unwrap(),
+        )?;
+        let replay_message = super::offline_ingestion::offline_sale_signing_message(
+            short_grant_id, replay_sale_id, &replay_checkout_bytes,
+        );
+        let replay_signature: p256::ecdsa::Signature =
+            device_signing_key.sign(&replay_message);
+        let replay_event = json!({
+            "offline_sale_id": replay_sale_id,
+            "payload": replay_payload,
+            "grant": {
+                "claims": short_grant_body["claims"].clone(),
+                "signature": short_grant_body["signature"].clone(),
+                "signed_payload": short_grant_body["signed_payload"].clone()
+            },
+            "device_signature": URL_SAFE_NO_PAD.encode(replay_signature.to_bytes())
+        });
+        let first_short_grant_response =
+            post_json(&app, "/api/v1/sync/sales", replay_event.clone()).await;
+        assert_eq!(first_short_grant_response.status(), StatusCode::CREATED,
+            "a sale inside a valid short-lived grant must be accepted");
+        let first_short_grant_ack = json_body(first_short_grant_response).await?;
+        let first_short_sale_id = first_short_grant_ack["sale_id"].as_str().unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        let expired_replay_response =
+            post_json(&app, "/api/v1/sync/sales", replay_event).await;
+        assert_eq!(expired_replay_response.status(), StatusCode::OK,
+            "an exact retry of an already accepted sale can recover its acknowledgement after grant expiry");
+        let replay_ack = json_body(expired_replay_response).await?;
+        assert_eq!(replay_ack["idempotent_replay"], true);
+        assert_eq!(replay_ack["sale_id"].as_str(), Some(first_short_sale_id));
+        let replay_ack_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM offline_sale_ingestion WHERE offline_sale_id=$1",
+        )
+        .bind(replay_sale_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(replay_ack_count, 1,
+            "post-expiry acknowledgement recovery must not create a duplicate sale");
+
+        let expired_sale_id = Uuid::new_v4();
+        let expired_payload = json!({
+            "idempotency_key": expired_sale_id,
+            "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"1"}],
+            "payments": [{"method":"cash","amount":"65","amount_received":"65"}],
+            "occurred_at": short_grant_body["claims"]["issued_at"]
+        });
+        let expired_checkout: super::sales::CheckoutInput =
+            serde_json::from_value(expired_payload.clone())?;
+        let expired_checkout_bytes = serde_json::to_vec(&expired_checkout)?;
+        let expired_message = super::offline_ingestion::offline_sale_signing_message(
+            short_grant_id, expired_sale_id, &expired_checkout_bytes,
+        );
+        let expired_signature: p256::ecdsa::Signature =
+            device_signing_key.sign(&expired_message);
+        let expired_event = json!({
+            "offline_sale_id": expired_sale_id,
+            "payload": expired_payload,
+            "grant": {
+                "claims": short_grant_body["claims"].clone(),
+                "signature": short_grant_body["signature"].clone(),
+                "signed_payload": short_grant_body["signed_payload"].clone()
+            },
+            "device_signature": URL_SAFE_NO_PAD.encode(expired_signature.to_bytes())
+        });
+        let expired_grant_response =
+            post_json(&app, "/api/v1/sync/sales", expired_event).await;
+        assert_eq!(expired_grant_response.status(), StatusCode::FORBIDDEN,
+            "an expired grant cannot authorize a new offline sale");
+        let expired_ack_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM offline_sale_ingestion WHERE offline_sale_id=$1",
+        )
+        .bind(expired_sale_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(expired_ack_count, 0,
+            "an expired grant must not create a durable acknowledgement");
+
+        // Force acknowledgement persistence to fail after sale and stock writes.
+        // The entire transaction must roll back, not leave a sale without an ack.
+        let rollback_event_id = Uuid::new_v4();
+        let rollback_payload = json!({
+            "idempotency_key": rollback_event_id,
+            "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"1"}],
+            "payments": [{"method":"cash","amount":"65","amount_received":"65"}],
+            "occurred_at": offline_occurred_at
+        });
+        let rollback_checkout: super::sales::CheckoutInput =
+            serde_json::from_value(rollback_payload.clone())?;
+        let rollback_bytes = serde_json::to_vec(&rollback_checkout)?;
+        let rollback_message = super::offline_ingestion::offline_sale_signing_message(
+            grant_id, rollback_event_id, &rollback_bytes,
+        );
+        let rollback_signature: p256::ecdsa::Signature =
+            device_signing_key.sign(&rollback_message);
+        let rollback_event = json!({
+            "offline_sale_id": rollback_event_id,
+            "payload": rollback_payload,
+            "grant": {
+                "claims": grant_body["claims"].clone(),
+                "signature": grant_body["signature"].clone(),
+                "signed_payload": grant_body["signed_payload"].clone()
+            },
+            "device_signature": URL_SAFE_NO_PAD.encode(rollback_signature.to_bytes())
+        });
+        let sales_before_rollback: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pos_sale WHERE cashier_id=$1",
+        ).bind(cashier).fetch_one(&pool).await?;
+        let balance_before_rollback: String = sqlx::query_scalar(
+            "SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1",
+        ).bind(inventory_product_id.unwrap()).fetch_one(&pool).await?;
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION public.it_reject_offline_ack() RETURNS trigger
+             LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION 'injected acknowledgement persistence failure'; END; $fn$",
+        ).execute(&pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER it_reject_offline_ack BEFORE INSERT ON offline_sale_ingestion
+             FOR EACH ROW EXECUTE FUNCTION public.it_reject_offline_ack()",
+        ).execute(&pool).await?;
+        let rollback_response = post_json(&app, "/api/v1/sync/sales", rollback_event).await;
+        assert_eq!(rollback_response.status(), StatusCode::INTERNAL_SERVER_ERROR,
+            "acknowledgement persistence failure must fail the ingestion request");
+        sqlx::query("DROP TRIGGER it_reject_offline_ack ON offline_sale_ingestion")
+            .execute(&pool).await?;
+        sqlx::query("DROP FUNCTION public.it_reject_offline_ack()")
+            .execute(&pool).await?;
+        let sales_after_rollback: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pos_sale WHERE cashier_id=$1",
+        ).bind(cashier).fetch_one(&pool).await?;
+        let balance_after_rollback: String = sqlx::query_scalar(
+            "SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1",
+        ).bind(inventory_product_id.unwrap()).fetch_one(&pool).await?;
+        let rollback_ack_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM offline_sale_ingestion WHERE offline_sale_id=$1",
+        ).bind(rollback_event_id).fetch_one(&pool).await?;
+        assert_eq!(sales_after_rollback, sales_before_rollback,
+            "sale row must roll back when acknowledgement persistence fails");
+        assert_eq!(balance_after_rollback, balance_before_rollback,
+            "stock movement and balance must roll back when acknowledgement persistence fails");
+        assert_eq!(rollback_ack_count, 0,
+            "failed ingestion must not leave a durable acknowledgement");
+
+        let offline_replay =
+            post_json(&app, "/api/v1/sync/sales", offline_event.clone()).await;
+        assert_eq!(offline_replay.status(), StatusCode::OK);
+        let offline_replay_ack = json_body(offline_replay).await?;
+        assert_eq!(
+            offline_replay_ack["sale_id"],
+            offline_ack["sale_id"],
+            "retries must return the original durable acknowledgement"
+        );
+        assert_eq!(offline_replay_ack["idempotent_replay"], true);
+
+        let changed_offline_payload = json!({
+            "idempotency_key": offline_sale_id,
+            "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"2"}],
+            "payments": [{"method":"cash","amount":"130","amount_received":"150"}],
+            "occurred_at": offline_occurred_at
+        });
+        let changed_offline_checkout: super::sales::CheckoutInput =
+            serde_json::from_value(changed_offline_payload.clone())?;
+        let changed_offline_bytes = serde_json::to_vec(&changed_offline_checkout)?;
+        let changed_offline_message = super::offline_ingestion::offline_sale_signing_message(
+            grant_id,
+            offline_sale_id,
+            &changed_offline_bytes,
+        );
+        let changed_offline_signature: p256::ecdsa::Signature =
+            device_signing_key.sign(&changed_offline_message);
+        let changed_offline_event = json!({
+            "offline_sale_id": offline_sale_id,
+            "payload": changed_offline_payload,
+            "grant": {
+                "claims": grant_body["claims"].clone(),
+                "signature": grant_body["signature"].clone(),
+                "signed_payload": grant_body["signed_payload"].clone()
+            },
+            "device_signature": URL_SAFE_NO_PAD.encode(changed_offline_signature.to_bytes())
+        });
+        let changed_offline_replay =
+            post_json(&app, "/api/v1/sync/sales", changed_offline_event).await;
+        assert_eq!(
+            changed_offline_replay.status(),
+            StatusCode::CONFLICT,
+            "reusing an offline event ID with a different signed payload must conflict"
+        );
+        let balance_after_offline_replay: String = sqlx::query_scalar(
+            "SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1",
+        )
+        .bind(inventory_product_id.unwrap())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            balance_after_offline_replay.parse::<f64>()?,
+            68.0,
+            "offline replay or changed-payload conflict must never deduct stock twice; the separate short-grant recovery sale was already accepted once"
+        );
+
+        sqlx::query("UPDATE offline_passkey_credential SET revoked_at=NOW() WHERE id=$1")
+            .bind(passkey_credential_id)
+            .execute(&pool)
+            .await?;
+        let grant_without_active_passkey = post_json_auth(
+            &app,
+            &format!("/api/v1/offline/devices/{device_id}/grants"),
+            json!({"snapshot_id":snapshot_body["claims"]["snapshot_id"]}),
+            &cashier_access,
+        )
+        .await;
+        assert_eq!(grant_without_active_passkey.status(), StatusCode::FORBIDDEN,
+            "A revoked passkey must not receive a new offline authorization grant");
+
+        let revoked_passkey_event_id = Uuid::new_v4();
+        let revoked_passkey_payload = json!({
+            "idempotency_key": revoked_passkey_event_id,
+            "lines": [{"product_unit_id":bottle_mapping_id,"quantity":"1"}],
+            "payments": [{"method":"cash","amount":"65","amount_received":"65"}],
+            "occurred_at": offline_occurred_at
+        });
+        let revoked_passkey_checkout: super::sales::CheckoutInput =
+            serde_json::from_value(revoked_passkey_payload.clone())?;
+        let revoked_passkey_bytes = serde_json::to_vec(&revoked_passkey_checkout)?;
+        let revoked_passkey_message = super::offline_ingestion::offline_sale_signing_message(
+            grant_id,
+            revoked_passkey_event_id,
+            &revoked_passkey_bytes,
+        );
+        let revoked_passkey_signature: p256::ecdsa::Signature =
+            device_signing_key.sign(&revoked_passkey_message);
+        let revoked_passkey_event = json!({
+            "offline_sale_id": revoked_passkey_event_id,
+            "payload": revoked_passkey_payload,
+            "grant": {
+                "claims": grant_body["claims"].clone(),
+                "signature": grant_body["signature"].clone(),
+                "signed_payload": grant_body["signed_payload"].clone()
+            },
+            "device_signature": URL_SAFE_NO_PAD.encode(revoked_passkey_signature.to_bytes())
+        });
+        let revoked_passkey_sync =
+            post_json(&app, "/api/v1/sync/sales", revoked_passkey_event).await;
+        assert_eq!(
+            revoked_passkey_sync.status(),
+            StatusCode::FORBIDDEN,
+            "a grant bound to a revoked passkey must not authorize a new sale"
+        );
+
         let mut tampered_claims = snapshot_body["claims"].clone();
         tampered_claims["catalogue"][0]["unit_price"] = json!("0.01");
         let tampered_snapshot = post_json_auth(
@@ -874,7 +1640,7 @@ async fn postgres_authentication_and_rbac_integration() {
         pos_sale_ids.push(Uuid::parse_str(manager_overstock_body["sale"]["id"].as_str().unwrap())?);
         let negative_balance: String = sqlx::query_scalar("SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1")
             .bind(inventory_product_id.unwrap()).fetch_one(&pool).await?;
-        assert_eq!(negative_balance.parse::<f64>()?, -31.0);
+        assert_eq!(negative_balance.parse::<f64>()?, -33.0);
         let receipt = get_json_auth(&app, &format!("/api/v1/sales/{}", sale_id), &access).await;
         assert_eq!(receipt.status(), StatusCode::OK, "Manager can retrieve the immutable receipt detail");
         let receipt_body = json_body(receipt).await?;
@@ -906,7 +1672,7 @@ async fn postgres_authentication_and_rbac_integration() {
         assert_eq!(first_refund_body["sale"]["status"], "partially_refunded");
         let after_partial_return: String = sqlx::query_scalar("SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1")
             .bind(inventory_product_id.unwrap()).fetch_one(&pool).await?;
-        assert_eq!(after_partial_return.parse::<f64>()?, -30.0);
+        assert_eq!(after_partial_return.parse::<f64>()?, -32.0);
         let refund_replay = post_json_auth(
             &app,
             &format!("/api/v1/sales/{}/refund", sale_id),
@@ -941,7 +1707,7 @@ async fn postgres_authentication_and_rbac_integration() {
         assert_eq!(voided_body["sale"]["status"], "void");
         let after_void: String = sqlx::query_scalar("SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1")
             .bind(inventory_product_id.unwrap()).fetch_one(&pool).await?;
-        assert_eq!(after_void.parse::<f64>()?, -4.0, "Void and returns must restore stock in base units");
+        assert_eq!(after_void.parse::<f64>()?, -6.0, "Void and returns must restore stock in base units; the separate accepted short-grant sale remains in stock history");
         let cashier_overstock_sale = post_json_auth(
             &app,
             "/api/v1/sales/checkout",
@@ -1235,6 +2001,14 @@ async fn postgres_authentication_and_rbac_integration() {
             .execute(&mut *tx)
             .await?;
         if let Some(device_id) = offline_device_id {
+            sqlx::query("DELETE FROM offline_sale_ingestion WHERE device_id=$1")
+                .bind(device_id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM offline_authorization_grant WHERE device_id=$1")
+                .bind(device_id)
+                .execute(&mut *tx)
+                .await?;
             sqlx::query("DELETE FROM offline_passkey_registration WHERE device_id=$1")
                 .bind(device_id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM offline_passkey_credential WHERE device_id=$1")

@@ -17,8 +17,8 @@ async fn main() -> anyhow::Result<()> {
         .filter(|value| !value.trim().is_empty());
     let display_name = required_env("BOOTSTRAP_MANAGER_DISPLAY_NAME")?;
     let password = required_env("BOOTSTRAP_MANAGER_PASSWORD")?;
-    if password.len() < 12 {
-        bail!("BOOTSTRAP_MANAGER_PASSWORD must be at least 12 characters");
+    if password.len() < 8 {
+        bail!("BOOTSTRAP_MANAGER_PASSWORD must be at least 8 characters");
     }
     if username.len() > 80 || display_name.len() > 160 {
         bail!("Manager username or display name exceeds the database limit");
@@ -35,9 +35,38 @@ async fn main() -> anyhow::Result<()> {
         .fetch_one(&mut *tx)
         .await?;
     if user_count != 0 {
-        bail!(
-            "Bootstrap refused: app_user is not empty; use the normal user administration workflow"
+        if std::env::var("BOOTSTRAP_MANAGER_RESET_EXISTING").as_deref() != Ok("1") {
+            bail!(
+                "Bootstrap refused: app_user is not empty; set BOOTSTRAP_MANAGER_RESET_EXISTING=1 only for an intentional password reset"
+            );
+        }
+
+        let salt = SaltString::generate(&mut OsRng);
+        let password_hash = Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?
+            .to_string();
+        let updated = sqlx::query(
+            "UPDATE app_user
+             SET password_hash = $2, password_reset_required = FALSE,
+                 auth_version = auth_version + 1, updated_at = NOW()
+             WHERE username = $1 OR email = $1",
+        )
+        .bind(&username)
+        .bind(password_hash)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() != 1 {
+            bail!(
+                "Password reset expected exactly one matching account; no password change was confirmed"
+            );
+        }
+        tx.commit().await?;
+        pool.close().await;
+        println!(
+            "Existing Manager password updated from the environment. Secret was not displayed or logged."
         );
+        return Ok(());
     }
 
     let manager_role_id: Uuid = sqlx::query_scalar("SELECT id FROM role WHERE code = 'manager'")

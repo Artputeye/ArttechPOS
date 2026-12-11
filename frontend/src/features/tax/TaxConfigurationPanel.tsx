@@ -53,9 +53,9 @@ export function TaxConfigurationPanel({ accessToken }: Props) {
     } finally { setSaving(false) }
   }
 
-  if (loading) return <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('tax.loading')}</section>
+  if (loading) return <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('tax.loading')}</section>
   return (
-    <section className="mt-6 space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+    <section className="mt-6 space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
       <header>
         <p className="text-xs font-semibold tracking-[0.16em] text-slate-400">{t('tax.eyebrow')}</p>
         <h2 className="mt-1 text-xl font-semibold text-slate-950">{t('tax.title')}</h2>
@@ -99,7 +99,7 @@ export function TaxConfigurationPanel({ accessToken }: Props) {
         {error && <p role="alert" className="text-sm text-rose-700 sm:col-span-2">{t(error)}</p>}
         {feedback && <p role="status" className="text-sm text-emerald-700 sm:col-span-2">{t(feedback)}</p>}
         <div className="sm:col-span-2">
-          <button type="submit" disabled={saving || reason.trim().length < 10 || (status === 'not_registered' && mode !== 'not_applicable')} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="submit" disabled={saving || reason.trim().length < 10 || (status === 'not_registered' && mode !== 'not_applicable')} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-50">
             {saving ? t('tax.saving') : t('tax.save')}
           </button>
         </div>

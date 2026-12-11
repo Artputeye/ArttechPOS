@@ -19,8 +19,18 @@ try {
     try {
         $global:LASTEXITCODE = 0
         $commandBlock = [scriptblock]::Create([string]$config.command)
-        & $commandBlock *>&1 | Out-File -LiteralPath $outputPath -Encoding utf8
-        $exitCode = [int]$global:LASTEXITCODE
+        # Native tools (Cargo, Docker, npm) commonly write progress to stderr.
+        # PowerShell can surface that as ErrorRecords; keep the worker alive and
+        # capture both streams, then use LASTEXITCODE as the process result.
+        $previousErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            & $commandBlock *>&1 | Out-File -LiteralPath $outputPath -Encoding utf8
+            $exitCode = [int]$global:LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
     }
     finally { Pop-Location }
 }

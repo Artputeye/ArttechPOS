@@ -88,7 +88,7 @@ export function BusinessSetup({ accessToken, canUpdate }: Props) {
     setError('')
     setFeedback('')
     try {
-      const saved = await saveBusinessSetup(accessToken, form)
+      const saved = await saveBusinessSetup(accessToken, { ...form, business: { ...form.business, tax_id: form.business.tax_id.replace(/[\\s-]/g, ''), vat_registered: false } })
       setConfigured(saved.configured)
       setFeedback(t('business.saved'))
     } catch (cause) {
@@ -102,7 +102,7 @@ export function BusinessSetup({ accessToken, canUpdate }: Props) {
   const labelClass = 'block text-xs font-medium text-slate-600'
 
   return (
-    <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+    <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">{t('business.eyebrow')}</p>
@@ -124,14 +124,10 @@ export function BusinessSetup({ accessToken, canUpdate }: Props) {
               <div className="mt-3 grid gap-4 sm:grid-cols-2">
                 <label className={labelClass}>{t('business.legalName')}<input className={inputClass} required maxLength={250} value={form.business.legal_name} onChange={(e) => setBusiness('legal_name', e.target.value)} /></label>
                 <label className={labelClass}>{t('business.tradeName')}<input className={inputClass} maxLength={250} value={form.business.trade_name} onChange={(e) => setBusiness('trade_name', e.target.value)} /></label>
-                <label className={labelClass}>{t('business.taxId')}<input className={inputClass} required inputMode="numeric" pattern="[0-9 -]{13,16}" maxLength={16} value={form.business.tax_id} onChange={(e) => setBusiness('tax_id', e.target.value)} /></label>
+                <label className={labelClass}>{t('business.taxId')}<input className={inputClass} required inputMode="numeric" pattern="[0-9 -]{13,17}" maxLength={17} value={form.business.tax_id} onChange={(e) => setBusiness('tax_id', e.target.value)} /></label>
                 <label className={labelClass}>{t('business.headOfficeCode')}<input className={inputClass} maxLength={10} value={form.business.head_office_code} onChange={(e) => setBusiness('head_office_code', e.target.value)} /></label>
                 <label className={labelClass}>{t('business.email')}<input className={inputClass} type="email" maxLength={254} value={form.business.email} onChange={(e) => setBusiness('email', e.target.value)} /></label>
                 <label className={labelClass}>{t('business.phone')}<input className={inputClass} maxLength={50} value={form.business.phone} onChange={(e) => setBusiness('phone', e.target.value)} /></label>
-                <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-2">
-                  <input type="checkbox" checked={form.business.vat_registered} onChange={(e) => setBusiness('vat_registered', e.target.checked)} className="h-4 w-4 rounded border-slate-300" />
-                  {t('business.vatRegistered')}
-                </label>
               </div>
             </div>
 
@@ -173,7 +169,7 @@ export function BusinessSetup({ accessToken, canUpdate }: Props) {
           {feedback && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{feedback}</p>}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
             <p className="text-xs text-slate-500">{t('business.currencyNote')}</p>
-            {canUpdate && <button type="submit" disabled={saving} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-50">{saving ? t('business.saving') : t('business.save')}</button>}
+            {canUpdate && <button type="submit" disabled={saving} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-orange-600 disabled:opacity-50">{saving ? t('business.saving') : t('business.save')}</button>}
           </div>
         </form>
       )}

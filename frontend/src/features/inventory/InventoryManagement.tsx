@@ -91,10 +91,10 @@ export function InventoryManagement({ accessToken, canManage }: Props) {
   }
   const input = 'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-500 focus:ring-2 focus:ring-slate-200'
   const label = 'block text-xs font-medium text-slate-600'
-  const button = 'rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50'
+  const button = 'rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-orange-600 disabled:opacity-50'
   const productOptions = products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>)
 
-  return <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+  return <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
     <div><p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">{t('inventory.eyebrow')}</p><h2 className="mt-1 text-lg font-semibold text-slate-900">{t('inventory.title')}</h2><p className="mt-1 text-sm text-slate-500">{t('inventory.description')}</p></div>
     {loading ? <p className="mt-5 text-sm text-slate-500">{t('inventory.loading')}</p> : <>
       {canManage && <div className="mt-5 grid gap-4 lg:grid-cols-2">
