@@ -14,6 +14,7 @@ pub mod catalogue;
 mod client_ip;
 mod health;
 pub mod inventory;
+pub mod network;
 mod login_rate_limit;
 pub mod offline;
 pub mod offline_grants;
@@ -81,6 +82,10 @@ pub fn build(pool: PgPool, config: crate::config::AppConfig) -> App {
         )
         .route("/pos", get_service(ServeFile::new(index_file.clone())))
         .route(
+            "/back-office",
+            get_service(ServeFile::new(index_file.clone())),
+        )
+        .route(
             "/customer-display",
             get_service(ServeFile::new(index_file.clone())),
         )
@@ -100,6 +105,7 @@ pub fn build(pool: PgPool, config: crate::config::AppConfig) -> App {
         .nest("/api/v1/catalogue", catalogue::router())
         .nest("/api/v1/promotions", promotions::router())
         .nest("/api/v1/inventory", inventory::router())
+        .nest("/api/v1/network", network::router())
         .nest(
             "/api/v1/offline",
             offline::router()

@@ -31,9 +31,9 @@ async function request<T>(token: string | null, path: string, method = 'GET', bo
   }
   return await response.json() as T
 }
-export const listPromotions = (token: string) => request<Promotion[]>(token, '/')
+export const listPromotions = (token: string) => request<Promotion[]>(token, '')
 export const savePromotion = (token: string, value: PromotionInput) => value.id
   ? request<Promotion>(token, '/' + encodeURIComponent(value.id), 'PUT', value)
-  : request<Promotion>(token, '/', 'POST', value)
+  : request<Promotion>(token, '', 'POST', value)
 export const loadDisplayPromotions = () => request<Promotion[]>(null, '/display')
 export const loadDiscountPromotions = () => request<Promotion[]>(null, '/discounts')

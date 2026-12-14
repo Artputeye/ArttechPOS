@@ -64,6 +64,13 @@ struct CreateUserRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct UpdateUserRequest {
+    display_name: String,
+    email: Option<String>,
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct UpdateStatusRequest {
     is_active: bool,
     reason: String,
@@ -78,7 +85,7 @@ struct AssignRoleRequest {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_users).post(create_user))
-        .route("/{user_id}", get(get_user))
+        .route("/{user_id}", get(get_user).patch(update_user))
         .route("/{user_id}/status", patch(update_status))
         .route("/{user_id}/role", put(assign_role))
 }
@@ -261,6 +268,105 @@ async fn create_user(
         ApiError::internal()
     })?;
     Ok((StatusCode::CREATED, Json(user)))
+}
+
+async fn update_user(
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<UpdateUserRequest>,
+) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
+    let actor = authorize(&state, &headers, "users.update").await?;
+    let display_name = input.display_name.trim().to_owned();
+    let email = input
+        .email
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let reason = input.reason.trim().to_owned();
+    if !(1..=160).contains(&display_name.chars().count())
+        || email
+            .as_ref()
+            .is_some_and(|value| value.len() > 254 || !value.contains('@'))
+        || !validate_reason(&reason)
+    {
+        return Err(ApiError::response(
+            StatusCode::BAD_REQUEST,
+            "invalid_user",
+            "Check the display name, email, and reason",
+        ));
+    }
+    let mut tx = state.pool.begin().await.map_err(|error| {
+        tracing::error!(error = %error, "user update transaction failed");
+        ApiError::internal()
+    })?;
+    sqlx::query("SELECT pg_advisory_xact_lock(7419202601)")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "user update lock failed");
+            ApiError::internal()
+        })?;
+    let before = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT display_name, email FROM app_user WHERE id = $1 FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error = %error, "user update target lookup failed");
+        ApiError::internal()
+    })?
+    .ok_or_else(|| {
+        ApiError::response(
+            StatusCode::NOT_FOUND,
+            "user_not_found",
+            "The requested user was not found",
+        )
+    })?;
+    sqlx::query(
+        "UPDATE app_user SET display_name = $2, email = $3, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(user_id)
+    .bind(&display_name)
+    .bind(email.as_deref())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        if matches!(&error, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505")) {
+            return ApiError::response(
+                StatusCode::CONFLICT,
+                "user_conflict",
+                "The email is already in use",
+            );
+        }
+        tracing::error!(error = %error, "staff account update failed");
+        ApiError::internal()
+    })?;
+    sqlx::query(
+        "INSERT INTO audit_log (id, actor_user_id, action, entity_type, entity_id, reason, before_data, after_data)
+         VALUES ($1, $2, 'users.profile.updated', 'app_user', $3, $4,
+                 jsonb_build_object('display_name', $5, 'email', $6),
+                 jsonb_build_object('display_name', $7, 'email', $8))",
+    )
+    .bind(Uuid::new_v4())
+    .bind(actor)
+    .bind(user_id)
+    .bind(&reason)
+    .bind(&before.0)
+    .bind(&before.1)
+    .bind(&display_name)
+    .bind(email.as_deref())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error = %error, "user profile audit failed");
+        ApiError::internal()
+    })?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(error = %error, "user update commit failed");
+        ApiError::internal()
+    })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn update_status(

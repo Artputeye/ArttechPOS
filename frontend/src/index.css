@@ -41,6 +41,42 @@ textarea:focus-visible {
   background: #ffedd5;
 }
 
+/* Keep page navigation visually continuous without remount flicker. */
+@supports (view-transition-name: root) {
+  ::view-transition-old(root) {
+    animation: arttech-page-out 140ms ease both;
+  }
+
+  ::view-transition-new(root) {
+    animation: arttech-page-in 180ms ease both;
+  }
+}
+
+@keyframes arttech-page-out {
+  to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes arttech-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+}
+
 /* Shared retail POS visual language */
 :root {
   --arttech-accent: #f97316;

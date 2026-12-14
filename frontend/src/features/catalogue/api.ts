@@ -5,7 +5,7 @@ export interface UnitRecord { id: string; code: string; name: string; decimal_pl
 export interface ProductRecord {
   id: string; category_id: string | null; sku: string; name: string; description: string | null;
   product_type: string; base_unit_id: string; base_unit_code: string; base_unit_name: string;
-  cost_price: string; base_price: string; track_stock: boolean; is_active: boolean; quantity_on_hand: string; image_url: string | null;
+  cost_price: string; base_price: string; track_stock: boolean; is_active: boolean; quantity_on_hand: string; image_url: string | null; barcode: string | null;
 }
 export interface ProductUnitRecord {
   id: string; unit_id: string; unit_code: string; unit_name: string; decimal_places: number;
@@ -19,7 +19,7 @@ export interface ProductInput {
 }
 export interface ProductUpdateInput {
   category_id: string | null; sku: string; name: string; description: string | null;
-  cost_price: string; base_price: string;
+  cost_price: string; base_price: string; barcode: string | null;
 }
 
 async function request<T>(token: string, path: string, method = 'GET', body?: unknown): Promise<T> {
@@ -43,8 +43,11 @@ export const createCategory = (token: string, body: { code: string | null; name:
   request<CategoryRecord>(token, '/categories', 'POST', body)
 export const createUnit = (token: string, body: { code: string; name: string; decimal_places: number; sort_order: number }) =>
   request<UnitRecord>(token, '/units', 'POST', body)
+export const updateUnit = (token: string, unitId: string, body: { code: string; name: string; decimal_places: number; sort_order: number }) =>
+  request<UnitRecord>(token, '/units/' + encodeURIComponent(unitId), 'PUT', body)
 export const createProduct = (token: string, body: ProductInput) => request<ProductRecord>(token, '/products', 'POST', body)
 export const updateProduct = (token: string, productId: string, body: ProductUpdateInput) => request<ProductRecord>(token, '/products/' + encodeURIComponent(productId), 'PUT', body)
+export const deactivateProduct = (token: string, productId: string) => request<{ is_active: boolean }>(token, '/products/' + encodeURIComponent(productId), 'DELETE')
 export async function uploadProductImage(token: string, productId: string, file: File): Promise<{ image_url: string }> {
   const body = new FormData()
   body.append('file', file)

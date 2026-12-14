@@ -12,6 +12,7 @@ export interface BusinessInput {
   postal_code: string
   phone: string
   email: string
+  promptpay_phone: string
   vat_registered: boolean
 }
 
@@ -37,7 +38,7 @@ type NullableFields<T, K extends keyof T> = Omit<T, K> & { [P in K]: string | nu
 
 export interface BusinessProfileRecord extends NullableFields<
   BusinessInput,
-  'trade_name' | 'head_office_code' | 'subdistrict' | 'district' | 'province' | 'postal_code' | 'phone' | 'email'
+  'trade_name' | 'head_office_code' | 'subdistrict' | 'district' | 'province' | 'postal_code' | 'phone' | 'email' | 'promptpay_phone'
 > {
   id: string
   default_currency: string
@@ -91,4 +92,4 @@ async function request<T>(accessToken: string, body?: BusinessSetupPayload): Pro
 
 export const loadBusinessSetup = (token: string) => request<BusinessSetupResponse>(token)
 export const saveBusinessSetup = (token: string, payload: BusinessSetupPayload) =>
-  request<BusinessSetupResponse>(token, { ...payload, business: { ...payload.business, tax_id: payload.business.tax_id.replace(/[\\s-]/g, ''), vat_registered: false } })
+  request<BusinessSetupResponse>(token, { ...payload, business: { ...payload.business, tax_id: payload.business.tax_id.replace(/[\s-]/g, ''), promptpay_phone: payload.business.promptpay_phone.replace(/[\s-]/g, ''), vat_registered: false } })

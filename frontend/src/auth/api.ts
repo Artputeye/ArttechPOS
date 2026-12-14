@@ -107,6 +107,20 @@ export async function changePassword(
   })
   if (!response.ok) throw await readError(response)
 }
+export async function updateDisplayName(accessToken: string, displayName: string): Promise<AuthUser> {
+  const response = await fetch(`${AUTH_BASE}/me`, {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ display_name: displayName }),
+  })
+  if (!response.ok) throw await readError(response)
+  return (await response.json()) as AuthUser
+}
+
 export async function getCurrentUser(accessToken: string): Promise<AuthUser> {
   const response = await fetch(`${AUTH_BASE}/me`, {
     method: 'GET',

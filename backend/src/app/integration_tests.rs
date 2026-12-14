@@ -89,6 +89,10 @@ async fn postgres_authentication_and_rbac_integration() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM promotion WHERE title LIKE 'Integration %'")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     sqlx::query(
         "INSERT INTO tax_configuration (id,version,vat_registration_status,tax_calculation_mode,effective_at,reason,created_by)
@@ -143,6 +147,7 @@ async fn postgres_authentication_and_rbac_integration() {
             .nest("/api/v1/users", super::users::router())
             .nest("/api/v1/business", super::business::router())
             .nest("/api/v1/catalogue", super::catalogue::router())
+            .nest("/api/v1/promotions", super::promotions::router())
             .nest("/api/v1/inventory", super::inventory::router())
             .nest("/api/v1/offline", super::offline::router().merge(super::offline_passkeys::router()).merge(super::offline_grants::router()))
             .nest("/api/v1/sales", super::sales::router().merge(super::sales_adjustments::router()))
@@ -228,7 +233,7 @@ async fn postgres_authentication_and_rbac_integration() {
                 "business": {
                     "legal_name": "Integration Test Retail Co., Ltd.",
                     "trade_name": "Integration Shop",
-                    "tax_id": "12345",
+                    "tax_id": "1234567890123",
                     "head_office_code": "00000",
                     "address_line": "1 Test Road",
                     "subdistrict": "Test",
@@ -237,6 +242,7 @@ async fn postgres_authentication_and_rbac_integration() {
                     "postal_code": "20000",
                     "phone": null,
                     "email": null,
+                    "promptpay_phone": "123",
                     "vat_registered": false
                 },
                 "branch": {
@@ -273,6 +279,7 @@ async fn postgres_authentication_and_rbac_integration() {
                     "postal_code": "20000",
                     "phone": "038000000",
                     "email": "test@example.invalid",
+                    "promptpay_phone": "081-234-5678",
                     "vat_registered": false
                 },
                 "branch": {
@@ -296,6 +303,12 @@ async fn postgres_authentication_and_rbac_integration() {
         assert_eq!(saved_body["configured"], true);
         assert_eq!(saved_body["business"]["tax_id"], "1234567890123");
         assert_eq!(saved_body["business"]["default_currency"], "THB");
+        assert_eq!(saved_body["business"]["promptpay_phone"], "0812345678");
+        let payment_settings = get_json_auth(&app, "/api/v1/sales/payment-settings", &access).await;
+        assert_eq!(payment_settings.status(), StatusCode::OK);
+        let payment_settings_body = json_body(payment_settings).await?;
+        assert_eq!(payment_settings_body["promptpay_phone"], "0812345678");
+        assert_eq!(payment_settings_body["recipient_name"], "Integration Shop");
         assert_eq!(saved_body["branch"]["branch_code"], "00000");
         business_fixture_ids = Some((
             Uuid::parse_str(saved_body["business"]["id"].as_str().unwrap())?,
@@ -334,6 +347,7 @@ async fn postgres_authentication_and_rbac_integration() {
                     "postal_code": "20000",
                     "phone": "038000000",
                     "email": "test@example.invalid",
+                    "promptpay_phone": "081-234-5678",
                     "vat_registered": false
                 },
                 "branch": {
@@ -459,7 +473,7 @@ async fn postgres_authentication_and_rbac_integration() {
         ).bind(product_id).fetch_one(&pool).await?;
         let promotion_response = post_json_auth(
             &app,
-            "/api/v1/promotions/",
+            "/api/v1/promotions",
             json!({
                 "promotion_type": "percent",
                 "title": "Integration 10 percent",
@@ -507,6 +521,16 @@ async fn postgres_authentication_and_rbac_integration() {
         assert_eq!(replay_response.status(), StatusCode::OK);
         let replay_body = json_body(replay_response).await?;
         assert_eq!(replay_body["idempotent_replay"], true);
+        assert_eq!(replay_body["sale"]["id"], sale_id.to_string(), "A retry must return the original sale");
+        let sale_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pos_sale WHERE idempotency_key=$1")
+            .bind(checkout_key).fetch_one(&pool).await?;
+        assert_eq!(sale_count, 1, "A checkout retry must not create a second sale");
+        let payment_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pos_sale_payment WHERE sale_id=$1")
+            .bind(sale_id).fetch_one(&pool).await?;
+        assert_eq!(payment_count, 2, "A checkout retry must not duplicate payment records");
+        let movement_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stock_movement WHERE source_type='pos_sale' AND source_id=$1")
+            .bind(sale_id).fetch_one(&pool).await?;
+        assert_eq!(movement_count, 2, "A checkout retry must not duplicate stock movements");
 
         let mut changed_payload = checkout_payload.clone();
         changed_payload["lines"][0]["quantity"] = json!("1.01");
@@ -523,7 +547,7 @@ async fn postgres_authentication_and_rbac_integration() {
 
         let bogo_one = post_json_auth(
             &app,
-            "/api/v1/promotions/",
+            "/api/v1/promotions",
             json!({
                 "promotion_type": "bogo",
                 "title": "Integration buy one get one",
@@ -561,7 +585,7 @@ async fn postgres_authentication_and_rbac_integration() {
 
         let bogo_two = post_json_auth(
             &app,
-            "/api/v1/promotions/",
+            "/api/v1/promotions",
             json!({
                 "promotion_type": "bogo",
                 "title": "Integration buy two get one",
@@ -594,6 +618,9 @@ async fn postgres_authentication_and_rbac_integration() {
         assert_eq!(bogo_two_sale["sale"]["discount_total"].as_str().unwrap().parse::<f64>()?, 65.0);
         assert_eq!(bogo_two_sale["sale"]["grand_total"].as_str().unwrap().parse::<f64>()?, 130.0);
         assert_eq!(bogo_two_sale["sale"]["promotion_title_snapshot"], "Integration buy two get one");
+        sqlx::query("UPDATE promotion SET is_active=FALSE WHERE title LIKE 'Integration %'")
+            .execute(&pool)
+            .await?;
 
         assert_eq!(body["user"]["roles"][0], "manager");
         assert_eq!(body["user"]["password_reset_required"], false);
@@ -1209,8 +1236,8 @@ async fn postgres_authentication_and_rbac_integration() {
         .await?;
         assert_eq!(
             balance_after_offline.parse::<f64>()?,
-            69.0,
-            "offline ingestion must use the authoritative unit conversion and deduct one bottle"
+            64.0,
+            "offline ingestion must use the authoritative unit conversion and deduct one bottle after the two BOGO checkout fixtures"
         );
         let persisted_ack_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM offline_sale_ingestion WHERE device_id=$1 AND offline_sale_id=$2",
@@ -1269,7 +1296,7 @@ async fn postgres_authentication_and_rbac_integration() {
         .bind(inventory_product_id.unwrap())
         .fetch_one(&pool)
         .await?;
-        assert_eq!(balance_after_oversell.parse::<f64>()?, 69.0, "failed offline checkout must roll back stock changes");
+        assert_eq!(balance_after_oversell.parse::<f64>()?, 64.0, "failed offline checkout must roll back stock changes after the two BOGO checkout fixtures");
 
         // Issue a grant from a deliberately short-lived snapshot and wait for
         // its actual signed expiry before attempting ingestion.
@@ -1508,8 +1535,8 @@ async fn postgres_authentication_and_rbac_integration() {
         .await?;
         assert_eq!(
             balance_after_offline_replay.parse::<f64>()?,
-            68.0,
-            "offline replay or changed-payload conflict must never deduct stock twice; the separate short-grant recovery sale was already accepted once"
+            63.0,
+            "offline replay or changed-payload conflict must never deduct stock twice; the separate short-grant recovery sale was already accepted once after the two BOGO checkout fixtures"
         );
 
         sqlx::query("UPDATE offline_passkey_credential SET revoked_at=NOW() WHERE id=$1")
@@ -1640,7 +1667,7 @@ async fn postgres_authentication_and_rbac_integration() {
         pos_sale_ids.push(Uuid::parse_str(manager_overstock_body["sale"]["id"].as_str().unwrap())?);
         let negative_balance: String = sqlx::query_scalar("SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1")
             .bind(inventory_product_id.unwrap()).fetch_one(&pool).await?;
-        assert_eq!(negative_balance.parse::<f64>()?, -33.0);
+        assert_eq!(negative_balance.parse::<f64>()?, -38.0, "manager-approved oversell follows the earlier BOGO sales");
         let receipt = get_json_auth(&app, &format!("/api/v1/sales/{}", sale_id), &access).await;
         assert_eq!(receipt.status(), StatusCode::OK, "Manager can retrieve the immutable receipt detail");
         let receipt_body = json_body(receipt).await?;
@@ -1672,7 +1699,7 @@ async fn postgres_authentication_and_rbac_integration() {
         assert_eq!(first_refund_body["sale"]["status"], "partially_refunded");
         let after_partial_return: String = sqlx::query_scalar("SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1")
             .bind(inventory_product_id.unwrap()).fetch_one(&pool).await?;
-        assert_eq!(after_partial_return.parse::<f64>()?, -32.0);
+        assert_eq!(after_partial_return.parse::<f64>()?, -37.0, "partial refund restores one bottle after earlier BOGO sales");
         let refund_replay = post_json_auth(
             &app,
             &format!("/api/v1/sales/{}/refund", sale_id),
@@ -1707,7 +1734,7 @@ async fn postgres_authentication_and_rbac_integration() {
         assert_eq!(voided_body["sale"]["status"], "void");
         let after_void: String = sqlx::query_scalar("SELECT quantity_on_hand::text FROM stock_balance WHERE product_id=$1")
             .bind(inventory_product_id.unwrap()).fetch_one(&pool).await?;
-        assert_eq!(after_void.parse::<f64>()?, -6.0, "Void and returns must restore stock in base units; the separate accepted short-grant sale remains in stock history");
+        assert_eq!(after_void.parse::<f64>()?, -11.0, "Void and returns must restore stock in base units; the separate accepted short-grant sale and earlier BOGO sales remain in stock history");
         let cashier_overstock_sale = post_json_auth(
             &app,
             "/api/v1/sales/checkout",
@@ -1728,6 +1755,8 @@ async fn postgres_authentication_and_rbac_integration() {
         assert_eq!(cashier_adjustment.status(), StatusCode::FORBIDDEN);
         let cashier_business = get_json_auth(&app, "/api/v1/business", &cashier_access).await;
         assert_eq!(cashier_business.status(), StatusCode::FORBIDDEN);
+        let cashier_payment_settings = get_json_auth(&app, "/api/v1/sales/payment-settings", &cashier_access).await;
+        assert_eq!(cashier_payment_settings.status(), StatusCode::OK, "Cashiers may read only the payment recipient details needed to display PromptPay QR");
         let cashier_user_list = get_json_auth(&app, "/api/v1/users", &cashier_access).await;
         assert_eq!(cashier_user_list.status(), StatusCode::FORBIDDEN);
         let logout = app
@@ -2099,6 +2128,7 @@ async fn postgres_authentication_and_rbac_integration() {
             sqlx::query("DELETE FROM stock_balance WHERE product_id=$1").bind(product_id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM product_price WHERE product_unit_id IN (SELECT id FROM product_unit WHERE product_id=$1)").bind(product_id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM product_barcode WHERE product_id=$1").bind(product_id).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM promotion WHERE product_id=$1 OR title LIKE 'Integration %'").bind(product_id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM product_unit WHERE product_id=$1").bind(product_id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM product WHERE id=$1").bind(product_id).execute(&mut *tx).await?;
             sqlx::query("ALTER TABLE stock_movement ENABLE TRIGGER trg_stock_movement_immutable").execute(&mut *tx).await?;

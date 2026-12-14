@@ -6,6 +6,7 @@ import {
   getUserDetail,
   listUsers,
   resetUserPassword,
+  updateUserProfile,
   updateUserStatus,
   type ManagedUser,
 } from './api'
@@ -22,6 +23,10 @@ export function UserAdministration({ accessToken }: Props) {
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
   const [selectedUser, setSelectedUser] = useState<ManagedUser | null>(null)
+  const [editingUser, setEditingUser] = useState<ManagedUser | null>(null)
+  const [editDisplayName, setEditDisplayName] = useState('')
+  const [editEmail, setEditEmail] = useState('')
+  const [editReason, setEditReason] = useState('')
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
@@ -55,6 +60,37 @@ export function UserAdministration({ accessToken }: Props) {
       setSelectedUser(await getUserDetail(accessToken, user.id))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('users.loadFailed'))
+    }
+  }
+
+  function beginEdit(user: ManagedUser) {
+    setEditingUser(user)
+    setEditDisplayName(user.display_name)
+    setEditEmail(user.email ?? '')
+    setEditReason('')
+    setError('')
+    setSelectedUser(null)
+  }
+
+  async function handleEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!editingUser) return
+    setSaving(true)
+    setError('')
+    setFeedback('')
+    try {
+      await updateUserProfile(accessToken, editingUser.id, {
+        display_name: editDisplayName.trim(),
+        email: editEmail.trim(),
+        reason: editReason.trim(),
+      })
+      setEditingUser(null)
+      setFeedback(t('users.updated'))
+      await reload()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('users.saveFailed'))
+    } finally {
+      setSaving(false)
     }
   }
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
@@ -164,6 +200,27 @@ export function UserAdministration({ accessToken }: Props) {
           </dl>
         </div>
       )}
+      {editingUser && (
+        <form onSubmit={handleEdit} className="mt-5 grid gap-3 rounded-lg border border-orange-200 bg-orange-50/50 p-4 sm:grid-cols-2" aria-label={t('users.editTitle')}>
+          <div className="sm:col-span-2 flex items-center justify-between gap-3">
+            <h3 className="text-sm font-semibold text-slate-900">{t('users.editTitle')}: {editingUser.username}</h3>
+            <button type="button" onClick={() => setEditingUser(null)} className="text-xs font-medium text-slate-600 hover:text-slate-900">{t('users.cancel')}</button>
+          </div>
+          <label className="grid gap-1 text-sm font-medium text-slate-700">{t('users.displayName')}
+            <input required minLength={1} maxLength={160} value={editDisplayName} onChange={event => setEditDisplayName(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal" />
+          </label>
+          <label className="grid gap-1 text-sm font-medium text-slate-700">{t('users.email')}
+            <input type="email" maxLength={254} value={editEmail} onChange={event => setEditEmail(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal" />
+          </label>
+          <label className="grid gap-1 text-sm font-medium text-slate-700 sm:col-span-2">{t('users.reasonPrompt')}
+            <input required minLength={10} maxLength={500} value={editReason} onChange={event => setEditReason(event.target.value)} placeholder={t('users.reasonPlaceholder')} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal" />
+          </label>
+          <div className="flex gap-2 sm:col-span-2">
+            <button type="submit" disabled={saving || !editDisplayName.trim() || editReason.trim().length < 10} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-600 disabled:opacity-50">{saving ? t('users.saving') : t('users.saveEdit')}</button>
+            <button type="button" onClick={() => setEditingUser(null)} disabled={saving} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700">{t('users.cancel')}</button>
+          </div>
+        </form>
+      )}
       <form onSubmit={handleCreate} className="mt-5 grid gap-3 rounded-lg bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
         <h3 className="sm:col-span-2 lg:col-span-3 text-sm font-semibold text-slate-800">{t('users.createTitle')}</h3>
         <input aria-label={t('users.username')} placeholder={t('users.username')} required minLength={3} maxLength={80} value={username} onChange={(event) => setUsername(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
@@ -211,6 +268,7 @@ export function UserAdministration({ accessToken }: Props) {
                   </td>
                   <td className="px-3 py-3">
                     <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={saving} onClick={() => beginEdit(user)} className="rounded-md border border-orange-300 px-2.5 py-1.5 text-xs font-medium text-orange-700 hover:bg-orange-50 disabled:opacity-50">{t('users.edit')}</button>
                       <button type="button" onClick={() => void handleDetails(user)} className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700">{t('users.details')}</button>
                       <button type="button" disabled={saving} onClick={() => void handleStatus(user)} className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 disabled:opacity-50">
                         {user.is_active ? t('users.deactivate') : t('users.activate')}

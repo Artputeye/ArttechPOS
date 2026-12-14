@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
@@ -58,12 +58,62 @@ struct SellableProduct {
     base_precision: i16,
     quantity_on_hand: String,
     unit_price: String,
+    #[serde(skip_serializing)]
+    cost_price: Option<String>,
     track_stock: bool,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct PromptPaySettings {
+    promptpay_phone: Option<String>,
+    recipient_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SearchQuery {
     q: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReportDateQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct SalesReportSummary {
+    sales_count: i64,
+    subtotal_total: String,
+    discount_total: String,
+    refund_total: String,
+    net_sales: String,
+    tax_total: String,
+    cost_total: String,
+    gross_profit: Option<String>,
+    sale_line_count: i64,
+    costed_line_count: i64,
+    cost_coverage_percent: String,
+}
+
+fn report_dates(
+    query: &ReportDateQuery,
+) -> Result<(Option<NaiveDate>, Option<NaiveDate>), (StatusCode, Json<ApiError>)> {
+    let from = query
+        .from
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| ApiError::invalid()))
+        .transpose()?;
+    let to = query
+        .to
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| ApiError::invalid()))
+        .transpose()?;
+    if from.zip(to).is_some_and(|(start, end)| start > end) {
+        return Err(ApiError::invalid());
+    }
+    Ok((from, to))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -95,6 +145,7 @@ struct SaleSummary {
     discount_total: String,
     tax_total: String,
     grand_total: String,
+    refund_total: String,
     promotion_title_snapshot: Option<String>,
     tax_status: String,
     occurred_at: DateTime<Utc>,
@@ -117,6 +168,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/products", get(search_products))
         .route("/recent", get(list_recent))
+        .route("/report", get(sales_report))
+        .route("/payment-settings", get(payment_settings))
         .route("/checkout", post(checkout))
 }
 
@@ -170,6 +223,28 @@ fn valid_decimal(value: &str, scale: usize, positive: bool) -> bool {
     !positive || nonzero
 }
 
+async fn payment_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<PromptPaySettings>, (StatusCode, Json<ApiError>)> {
+    authorize(&state, &headers, "sales.read").await?;
+    let settings = sqlx::query_as::<_, PromptPaySettings>(
+        "SELECT promptpay_phone, COALESCE(NULLIF(trade_name, ''), legal_name) AS recipient_name
+         FROM business_profile WHERE is_active = TRUE",
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|error| {
+        tracing::error!(error = %error, "POS payment settings lookup failed");
+        ApiError::internal()
+    })?
+    .unwrap_or(PromptPaySettings {
+        promptpay_phone: None,
+        recipient_name: None,
+    });
+    Ok(Json(settings))
+}
+
 async fn search_products(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -187,7 +262,7 @@ async fn search_products(
          u.code AS unit_code,u.name AS unit_name,u.decimal_places AS unit_precision,
          pu.conversion_factor::text AS conversion_factor,bu.code AS base_unit_code,bu.name AS base_unit_name,
          bu.decimal_places AS base_precision,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,
-         pp.unit_price::text AS unit_price,p.track_stock
+         pp.unit_price::text AS unit_price,NULLIF(p.cost_price,0)::text AS cost_price,p.track_stock
          FROM product p
          JOIN product_unit pu ON pu.product_id=p.id AND pu.is_active=TRUE AND pu.can_sell=TRUE
          JOIN unit u ON u.id=pu.unit_id
@@ -214,7 +289,7 @@ async fn load_sale(
 ) -> Result<CheckoutResult, (StatusCode, Json<ApiError>)> {
     let sale = sqlx::query_as::<_, SaleSummary>(
         "SELECT s.id,s.sale_no,CASE WHEN EXISTS (SELECT 1 FROM pos_sale_adjustment a WHERE a.sale_id=s.id AND a.adjustment_type='void') THEN 'void' WHEN EXISTS (SELECT 1 FROM pos_sale_adjustment a WHERE a.sale_id=s.id AND a.adjustment_type='refund') AND COALESCE((SELECT SUM(ai.returned_quantity) FROM pos_sale_adjustment_item ai JOIN pos_sale_adjustment a ON a.id=ai.adjustment_id WHERE a.sale_id=s.id),0) >= COALESCE((SELECT SUM(si.entered_quantity) FROM pos_sale_item si WHERE si.sale_id=s.id),0) THEN 'refunded' WHEN EXISTS (SELECT 1 FROM pos_sale_adjustment a WHERE a.sale_id=s.id) THEN 'partially_refunded' ELSE s.status END AS status,s.currency,s.subtotal::text,s.discount_total::text,s.tax_total::text,
-         s.grand_total::text,s.promotion_title_snapshot,s.tax_status,s.occurred_at FROM pos_sale s WHERE s.id=$1",
+         s.grand_total::text,COALESCE((SELECT SUM(a.refund_total) FROM pos_sale_adjustment a WHERE a.sale_id=s.id AND a.adjustment_type='refund'),0)::text AS refund_total,s.promotion_title_snapshot,s.tax_status,s.occurred_at FROM pos_sale s WHERE s.id=$1",
     )
     .bind(id)
     .fetch_one(pool)
@@ -238,19 +313,76 @@ async fn load_sale(
 async fn list_recent(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<ReportDateQuery>,
 ) -> Result<Json<Vec<SaleSummary>>, (StatusCode, Json<ApiError>)> {
     authorize(&state, &headers, "sales.read").await?;
+    let (from, to) = report_dates(&query)?;
     let rows = sqlx::query_as::<_, SaleSummary>(
         "SELECT s.id,s.sale_no,CASE WHEN EXISTS (SELECT 1 FROM pos_sale_adjustment a WHERE a.sale_id=s.id AND a.adjustment_type='void') THEN 'void' WHEN EXISTS (SELECT 1 FROM pos_sale_adjustment a WHERE a.sale_id=s.id AND a.adjustment_type='refund') AND COALESCE((SELECT SUM(ai.returned_quantity) FROM pos_sale_adjustment_item ai JOIN pos_sale_adjustment a ON a.id=ai.adjustment_id WHERE a.sale_id=s.id),0) >= COALESCE((SELECT SUM(si.entered_quantity) FROM pos_sale_item si WHERE si.sale_id=s.id),0) THEN 'refunded' WHEN EXISTS (SELECT 1 FROM pos_sale_adjustment a WHERE a.sale_id=s.id) THEN 'partially_refunded' ELSE s.status END AS status,s.currency,s.subtotal::text,s.discount_total::text,s.tax_total::text,
-         s.grand_total::text,s.promotion_title_snapshot,s.tax_status,s.occurred_at FROM pos_sale s ORDER BY s.occurred_at DESC LIMIT 30",
+         s.grand_total::text,COALESCE((SELECT SUM(a.refund_total) FROM pos_sale_adjustment a WHERE a.sale_id=s.id AND a.adjustment_type='refund'),0)::text AS refund_total,s.promotion_title_snapshot,s.tax_status,s.occurred_at FROM pos_sale s
+         WHERE ($1::date IS NULL OR s.occurred_at >= $1::date)
+           AND ($2::date IS NULL OR s.occurred_at < $2::date + INTERVAL '1 day')
+         ORDER BY s.occurred_at DESC",
     )
+    .bind(from).bind(to)
     .fetch_all(&state.pool)
     .await
     .map_err(|error| {
-        tracing::error!(error=%error, "POS recent sales failed");
+        tracing::error!(error=%error, "POS sales register failed");
         ApiError::internal()
     })?;
     Ok(Json(rows))
+}
+
+async fn sales_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ReportDateQuery>,
+) -> Result<Json<SalesReportSummary>, (StatusCode, Json<ApiError>)> {
+    authorize(&state, &headers, "sales.read").await?;
+    let (from, to) = report_dates(&query)?;
+    let report = sqlx::query_as::<_, SalesReportSummary>(
+        "WITH selected_sales AS (
+            SELECT s.id,s.subtotal,s.discount_total,s.tax_total,s.grand_total,
+              COALESCE((SELECT SUM(a.refund_total) FROM pos_sale_adjustment a WHERE a.sale_id=s.id AND a.adjustment_type='refund'),0) AS refund_total,
+              EXISTS (SELECT 1 FROM pos_sale_adjustment a WHERE a.sale_id=s.id AND a.adjustment_type='void') AS is_void
+            FROM pos_sale s
+            WHERE ($1::date IS NULL OR s.occurred_at >= $1::date)
+              AND ($2::date IS NULL OR s.occurred_at < $2::date + INTERVAL '1 day')
+         ), valid_sales AS (SELECT * FROM selected_sales WHERE NOT is_void),
+         line_costs AS (
+            SELECT si.sale_id,COUNT(*)::bigint AS line_count,
+              COUNT(si.cost_total_snapshot)::bigint AS costed_line_count,
+              COALESCE(SUM(si.cost_total_snapshot),0) - COALESCE(SUM(
+                CASE WHEN si.unit_cost_snapshot IS NULL THEN 0 ELSE
+                  (SELECT COALESCE(SUM(ai.base_quantity * si.unit_cost_snapshot),0)
+                   FROM pos_sale_adjustment_item ai JOIN pos_sale_adjustment a ON a.id=ai.adjustment_id
+                   WHERE ai.sale_item_id=si.id AND a.adjustment_type='refund') END),0) AS net_cost
+            FROM pos_sale_item si JOIN valid_sales s ON s.id=si.sale_id GROUP BY si.sale_id
+         )
+         SELECT COUNT(s.id)::bigint AS sales_count,
+           COALESCE(SUM(s.subtotal),0)::text AS subtotal_total,
+           COALESCE(SUM(s.discount_total),0)::text AS discount_total,
+           COALESCE(SUM(s.refund_total),0)::text AS refund_total,
+           COALESCE(SUM(s.grand_total-s.refund_total),0)::text AS net_sales,
+           COALESCE(SUM(s.tax_total),0)::text AS tax_total,
+           COALESCE(SUM(lc.net_cost),0)::text AS cost_total,
+           CASE WHEN COALESCE(SUM(lc.line_count),0)=COALESCE(SUM(lc.costed_line_count),0)
+             THEN (COALESCE(SUM(s.grand_total-s.refund_total),0)-COALESCE(SUM(lc.net_cost),0))::text ELSE NULL END AS gross_profit,
+           COALESCE(SUM(lc.line_count),0)::bigint AS sale_line_count,
+           COALESCE(SUM(lc.costed_line_count),0)::bigint AS costed_line_count,
+           CASE WHEN COALESCE(SUM(lc.line_count),0)=0 THEN '100'
+             ELSE round(100.0*COALESCE(SUM(lc.costed_line_count),0)/SUM(lc.line_count),2)::text END AS cost_coverage_percent
+         FROM valid_sales s LEFT JOIN line_costs lc ON lc.sale_id=s.id",
+    )
+    .bind(from).bind(to)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=%error, "POS sales report query failed");
+        ApiError::internal()
+    })?;
+    Ok(Json(report))
 }
 
 pub(super) fn validate_checkout_input(
@@ -381,7 +513,7 @@ pub(super) async fn create_sale_in_transaction(
              u.code AS unit_code,u.name AS unit_name,u.decimal_places AS unit_precision,
              pu.conversion_factor::text AS conversion_factor,bu.code AS base_unit_code,bu.name AS base_unit_name,
              bu.decimal_places AS base_precision,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,
-             pp.unit_price::text AS unit_price,p.track_stock
+             pp.unit_price::text AS unit_price,NULLIF(p.cost_price,0)::text AS cost_price,p.track_stock
              FROM product_unit pu JOIN product p ON p.id=pu.product_id JOIN unit u ON u.id=pu.unit_id
              JOIN unit bu ON bu.id=p.base_unit_id JOIN price_list pl ON pl.is_default=TRUE AND pl.is_active=TRUE
              JOIN LATERAL (SELECT unit_price FROM product_price x WHERE x.price_list_id=pl.id AND x.product_unit_id=pu.id
@@ -474,12 +606,19 @@ pub(super) async fn create_sale_in_transaction(
             unit_code: row.unit_code,
             unit_name: row.unit_name,
             conversion_factor: row.conversion_factor,
-            base_quantity: base_qty,
+            base_quantity: base_qty.clone(),
             base_unit_code: row.base_unit_code,
             base_unit_name: row.base_unit_name,
             unit_precision: row.unit_precision,
             base_precision: row.base_precision,
             unit_price: row.unit_price,
+            unit_cost_snapshot: row.cost_price.clone(),
+            cost_total_snapshot: if let Some(unit_cost) = row.cost_price.as_deref() {
+                Some(sqlx::query_scalar("SELECT round($1::numeric*$2::numeric,4)::text")
+                    .bind(&base_qty).bind(unit_cost).fetch_one(&mut **tx).await.map_err(|error| {
+                        tracing::error!(error=%error,"POS sale cost snapshot calculation failed"); ApiError::internal()
+                    })?)
+            } else { None },
             line_total: gross,
             discount_amount: "0".to_owned(),
             track_stock: row.track_stock,
@@ -628,8 +767,8 @@ pub(super) async fn create_sale_in_transaction(
         .bind(sale_id).bind(&sale_no).bind(input.idempotency_key).bind(request_hash).bind(branch_id).bind(actor).bind(&subtotal).bind(&discount_total).bind(&grand_total).bind(&tax_status).bind(occurred_at).bind(promotion_id).bind(promotion_title)
         .execute(&mut **tx).await.map_err(|error| { tracing::error!(error=%error,"POS sale header insert failed"); ApiError::internal() })?;
     for line in &pending_lines {
-        sqlx::query("INSERT INTO pos_sale_item(id,sale_id,product_id,product_unit_id,sku,product_name,entered_quantity,entered_unit_code,entered_unit_name,conversion_factor,base_quantity,base_unit_code,base_unit_name,unit_price,discount_amount,line_total,track_stock_snapshot,entered_unit_precision,base_unit_precision) VALUES($1,$2,$3,$4,$5,$6,$7::numeric,$8,$9,$10::numeric,$11::numeric,$12,$13,$14::numeric,$15::numeric,$16::numeric,$17,$18,$19)")
-            .bind(Uuid::new_v4()).bind(sale_id).bind(line.product_id).bind(line.product_unit_id).bind(&line.sku).bind(&line.product_name).bind(&line.quantity).bind(&line.unit_code).bind(&line.unit_name).bind(&line.conversion_factor).bind(&line.base_quantity).bind(&line.base_unit_code).bind(&line.base_unit_name).bind(&line.unit_price).bind(&line.discount_amount).bind(&line.line_total).bind(line.track_stock).bind(line.unit_precision).bind(line.base_precision)
+        sqlx::query("INSERT INTO pos_sale_item(id,sale_id,product_id,product_unit_id,sku,product_name,entered_quantity,entered_unit_code,entered_unit_name,conversion_factor,base_quantity,base_unit_code,base_unit_name,unit_price,discount_amount,line_total,track_stock_snapshot,entered_unit_precision,base_unit_precision,unit_cost_snapshot,cost_total_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7::numeric,$8,$9,$10::numeric,$11::numeric,$12,$13,$14::numeric,$15::numeric,$16::numeric,$17,$18,$19,$20::numeric,$21::numeric)")
+            .bind(Uuid::new_v4()).bind(sale_id).bind(line.product_id).bind(line.product_unit_id).bind(&line.sku).bind(&line.product_name).bind(&line.quantity).bind(&line.unit_code).bind(&line.unit_name).bind(&line.conversion_factor).bind(&line.base_quantity).bind(&line.base_unit_code).bind(&line.base_unit_name).bind(&line.unit_price).bind(&line.discount_amount).bind(&line.line_total).bind(line.track_stock).bind(line.unit_precision).bind(line.base_precision).bind(&line.unit_cost_snapshot).bind(&line.cost_total_snapshot)
             .execute(&mut **tx).await.map_err(|error| { tracing::error!(error=%error,"POS sale line insert failed"); ApiError::internal() })?;
     }
     for line in &pending_lines {
@@ -770,6 +909,8 @@ struct PendingLine {
     unit_precision: i16,
     base_precision: i16,
     unit_price: String,
+    unit_cost_snapshot: Option<String>,
+    cost_total_snapshot: Option<String>,
     line_total: String,
     discount_amount: String,
     track_stock: bool,

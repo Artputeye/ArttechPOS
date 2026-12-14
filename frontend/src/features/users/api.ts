@@ -46,6 +46,13 @@ export function createUser(
   return request<ManagedUser>('', token, { method: 'POST', body: JSON.stringify(input) })
 }
 
+export function updateUserProfile(token: string, userId: string, input: { display_name: string; email: string; reason: string }) {
+  return request<void>(`/${userId}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  })
+}
+
 export function updateUserStatus(token: string, userId: string, is_active: boolean, reason: string) {
   return request<void>(`/${userId}/status`, token, {
     method: 'PATCH',

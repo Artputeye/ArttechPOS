@@ -243,12 +243,13 @@ test('Manager can configure the business identity and its operating branch', asy
   await page.getByLabel('Registered legal name').fill('Arttech Retail Co., Ltd.')
   await page.getByLabel('Trading name').fill('ARTTECH')
   await page.getByLabel('13-digit tax identification number').fill('1-2345-67890-12-3')
+  await page.getByLabel('PromptPay receiving mobile number').fill('081-234-5678')
   await page.getByLabel('Address', { exact: true }).first().fill('1 Test Road')
   await page.getByLabel('Branch code').fill('00000')
   await page.getByLabel('Branch name').fill('Head Office')
   await page.getByRole('button', { name: 'Save business settings' }).click()
   await expect(page.getByRole('status')).toHaveText('Business and branch settings saved.')
-  expect(savedPayload.value?.business).toMatchObject({ legal_name: 'Arttech Retail Co., Ltd.', tax_id: '1234567890123', vat_registered: false })
+  expect(savedPayload.value?.business).toMatchObject({ legal_name: 'Arttech Retail Co., Ltd.', tax_id: '1234567890123', promptpay_phone: '0812345678', vat_registered: false })
   expect(savedPayload.value?.branch).toMatchObject({ branch_code: '00000', name: 'Head Office', is_head_office: true })
 })
 
@@ -286,6 +287,7 @@ test('completes a POS sale with split tender and refreshes recent sales', async 
     discount_total: '0.0000',
     tax_total: '0.0000',
     grand_total: '65.0000',
+    refund_total: '0.0000',
     tax_status: 'not_registered',
     occurred_at: '2026-12-08T02:00:00Z',
   }
@@ -303,8 +305,23 @@ test('completes a POS sale with split tender and refreshes recent sales', async 
   await page.route('**/api/v1/sales/products*', async route => {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([sellable]) })
   })
-  await page.route('**/api/v1/sales/recent', async route => {
+  await page.route('**/api/v1/sales/recent*', async route => {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(posted ? [sale] : []) })
+  })
+  await page.route('**/api/v1/sales/report*', async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      sales_count: posted ? 1 : 0,
+      subtotal_total: posted ? '65.0000' : '0',
+      discount_total: '0',
+      refund_total: '0',
+      net_sales: posted ? '65.0000' : '0',
+      tax_total: '0',
+      cost_total: posted ? '10.0000' : '0',
+      gross_profit: posted ? '55.0000' : '0',
+      sale_line_count: posted ? 1 : 0,
+      costed_line_count: posted ? 1 : 0,
+      cost_coverage_percent: '100',
+    }) })
   })
   await page.route('**/api/v1/sales/sale-e2e-1', async route => {
     await route.fulfill({
@@ -343,7 +360,7 @@ test('completes a POS sale with split tender and refreshes recent sales', async 
       lines: [{ product_unit_id: 'product-unit-bottle-1', quantity: '1' }],
       payments: [
         { method: 'cash', amount: '50', amount_received: '100' },
-        { method: 'bank_transfer', amount: '15' },
+        { method: 'credit_debit_card', amount: '15' }
       ],
     })
     posted = true
@@ -354,7 +371,7 @@ test('completes a POS sale with split tender and refreshes recent sales', async 
         sale,
         payments: [
           { method: 'cash', amount: '50.0000', amount_received: '100.0000', change_amount: '50.0000' },
-          { method: 'bank_transfer', amount: '15.0000', amount_received: null, change_amount: '0.0000' },
+          { method: 'credit_debit_card', amount: '15.0000', amount_received: null, change_amount: '0.0000' }
         ],
         idempotent_replay: false,
       }),
@@ -375,10 +392,13 @@ test('completes a POS sale with split tender and refreshes recent sales', async 
   const amounts = page.getByLabel('Amount applied')
   await amounts.nth(0).fill('50')
   await amounts.nth(1).fill('15')
-  await page.getByLabel('Cash received').fill('100')
+  await page.getByRole('button', { name: 'Credit / debit card' }).nth(1).click()
+  await page.getByLabel('Cash received').nth(0).fill('100')
   await page.getByRole('button', { name: 'Complete sale' }).click()
 
   await expect(page.getByRole('status')).toHaveText('Sale S-20261208-00000001 completed.')
+  await page.getByRole('link', { name: 'Accounts & reports' }).click()
+  await expect(page.getByRole('heading', { name: 'Accounts & reports' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'S-20261208-00000001' })).toBeVisible()
   await page.getByRole('button', { name: 'S-20261208-00000001' }).click()
   await expect(page.getByRole('heading', { name: 'Receipt details' })).toBeVisible()
@@ -480,12 +500,21 @@ test('renders the standalone customer display in Thai and receives live cart upd
       snapshot: {
         currency: 'THB',
         total: 20,
+        cashReceived: 30,
+        changeDue: 10,
+        paymentQr: { dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', amount: '20.00', recipientName: 'ARTTECH', phone: '0812345678' },
         lines: [{ name: 'Test customer item', unit: 'ชิ้น', quantity: '2', unitPrice: 10, lineTotal: 20 }],
       },
     })
     channel.close()
   })
   await expect(page.getByText('Test customer item')).toBeVisible()
+  await expect(page.getByText('0812345678')).toBeVisible()
+  await expect(page.getByText('รับเงินสด')).toBeVisible()
+  await expect(page.getByText('เงินทอน')).toBeVisible()
+  await expect(page.getByText(/30\.00/).last()).toBeVisible()
+  await expect(page.getByText(/10\.00/).last()).toBeVisible()
+  await expect(page.locator('img[alt="สแกนเพื่อชำระด้วยพร้อมเพย์"]')).toBeVisible()
   await expect(page.getByText(/20\.00/).last()).toBeVisible()
 })
 
@@ -511,7 +540,7 @@ test('Manager can create a customer display promotion campaign', async ({ page }
       cost_price: '10', track_stock: true, is_active: true, quantity_on_hand: '10', image_url: null,
     }]) })
   })
-  await page.route('**/api/v1/promotions/', async route => {
+  await page.route('**/api/v1/promotions', async route => {
     if (route.request().method() === 'GET') {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(created.value ? [created.value] : []) })
       return
@@ -648,4 +677,108 @@ test('Manager can upload a product image while creating a product', async ({ pag
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByText('Updated image test product')).toBeVisible()
   await expect(page.getByRole('status')).toHaveText('Product details updated.')
+})
+
+test('Cashier must verify a PromptPay transfer before posting the sale', async ({ page }) => {
+  const salesSession = {
+    ...session,
+    user: { ...session.user, permissions: ['sales.read', 'sales.create'] },
+  }
+  const sellable = {
+    product_id: 'product-promptpay-1',
+    product_unit_id: 'product-unit-promptpay-1',
+    sku: 'QR-001',
+    product_name: 'PromptPay Test Item',
+    image_url: null,
+    barcode: null,
+    unit_code: 'ea',
+    unit_name: 'Each',
+    unit_precision: 0,
+    conversion_factor: '1',
+    base_unit_code: 'ea',
+    base_unit_name: 'Each',
+    base_precision: 0,
+    quantity_on_hand: '10',
+    unit_price: '65.00',
+    track_stock: true,
+  }
+  const sale = {
+    id: 'sale-promptpay-1',
+    sale_no: 'S-PROMPTPAY-0001',
+    status: 'posted',
+    currency: 'THB',
+    subtotal: '65.0000',
+    discount_total: '0.0000',
+    tax_total: '0.0000',
+    grand_total: '65.0000',
+    refund_total: '0.0000',
+    promotion_title_snapshot: null,
+    tax_status: 'not_registered',
+    occurred_at: '2026-12-11T06:00:00Z',
+  }
+  let checkoutCalled = false
+
+  await page.route('**/api/v1/auth/refresh', rejectInitialRefresh)
+  await page.route('**/api/v1/auth/login', async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'set-cookie': 'arttechpos-promptpay=e2e; HttpOnly; SameSite=Strict; Path=/api/v1/auth' },
+      body: JSON.stringify(salesSession),
+    })
+  })
+  await page.route('**/api/v1/sales/payment-settings', async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ promptpay_phone: '0812345678', recipient_name: 'ARTTECH' }),
+    })
+  })
+  await page.route('**/api/v1/sales/products*', async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([sellable]) })
+  })
+  await page.route('**/api/v1/sales/recent*', async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(checkoutCalled ? [sale] : []) })
+  })
+  await page.route('**/api/v1/sales/checkout', async route => {
+    checkoutCalled = true
+    expect(route.request().postDataJSON()).toMatchObject({
+      payments: [{ method: 'promptpay_qr', amount: '65.00' }],
+    })
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        sale,
+        payments: [{ method: 'promptpay_qr', amount: '65.0000', amount_received: null, change_amount: '0.0000' }],
+        idempotent_replay: false,
+      }),
+    })
+  })
+
+  await page.goto('/')
+  await page.getByLabel('Username or email').fill('e2e.cashier')
+  await page.getByLabel('Password').fill('e2e-password-not-real')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Point of sale' }).click()
+  await page.getByRole('button', { name: /PromptPay Test Item/ }).click()
+  await page.getByRole('button', { name: /PromptPay QR/ }).click()
+
+  const payload = await page.evaluate(async (modulePath: string) => {
+    const promptpay = await import(modulePath)
+    return promptpay.buildPromptPayPayload('0812345678', '100.00')
+  }, '/src/features/sales/promptpay.ts')
+  expect(payload).toBe('00020101021229370016A0000006770101110113006681234567853037645406100.005802TH6304F142')
+
+  await page.getByRole('button', { name: 'Complete sale' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  expect(await dialog.getByRole('img').getAttribute('src')).toMatch(/^data:image/)
+  await expect(dialog.getByText('฿65.00')).toBeVisible()
+  expect(checkoutCalled).toBe(false)
+
+  await dialog.getByRole('checkbox').check()
+  await dialog.getByRole('button', { name: 'I verified that the exact amount was received' }).click()
+  await expect(page.getByRole('status')).toHaveText('Sale S-PROMPTPAY-0001 completed.')
+  expect(checkoutCalled).toBe(true)
 })

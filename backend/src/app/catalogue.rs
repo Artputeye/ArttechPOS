@@ -94,6 +94,7 @@ struct Product {
     is_active: bool,
     quantity_on_hand: String,
     image_url: Option<String>,
+    barcode: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -126,6 +127,7 @@ struct ProductUpdateInput {
     description: Option<String>,
     cost_price: String,
     base_price: String,
+    barcode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,7 +151,10 @@ pub fn router() -> Router<AppState> {
         .route("/units", get(list_units).post(create_unit))
         .route("/units/{unit_id}", put(update_unit))
         .route("/products", get(list_products).post(create_product))
-        .route("/products/{product_id}", put(update_product))
+        .route(
+            "/products/{product_id}",
+            put(update_product).delete(deactivate_product),
+        )
         .route("/products/{product_id}/units", get(list_product_units))
         .route("/products/{product_id}/image", post(upload_product_image))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 64 * 1024))
@@ -385,7 +390,7 @@ async fn list_products(
 ) -> Result<Json<Vec<Product>>, (StatusCode, Json<ApiError>)> {
     authorize(&state, &headers, "catalogue.read").await?;
     let rows = sqlx::query_as::<_, Product>(
-        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id ORDER BY p.name,p.sku"
+        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url,(SELECT b.barcode FROM product_barcode b WHERE b.product_id=p.id ORDER BY b.is_primary DESC,b.barcode LIMIT 1) AS barcode FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id ORDER BY p.name,p.sku"
     ).fetch_all(&state.pool).await.map_err(|error| {
         tracing::error!(error = %error, "product list failed"); ApiError::internal()
     })?;
@@ -404,6 +409,10 @@ async fn update_product(
         || !clean_optional(&mut input.description, 8000)
         || !valid_decimal(&input.cost_price, 4, true)
         || !valid_decimal(&input.base_price, 4, true)
+        || input
+            .barcode
+            .as_mut()
+            .is_some_and(|v| !clean_required(v, 100))
     {
         return Err(ApiError::invalid());
     }
@@ -454,6 +463,36 @@ async fn update_product(
         ));
     }
 
+    sqlx::query("DELETE FROM product_barcode WHERE product_id=$1")
+        .bind(product_id).execute(&mut *tx).await.map_err(|error| {
+            tracing::error!(error=%error, product_id=%product_id, "existing product barcode removal failed");
+            ApiError::internal()
+        })?;
+    if let Some(barcode) = input.barcode.as_deref() {
+        sqlx::query(
+            "INSERT INTO product_barcode(id,product_id,barcode,is_primary) VALUES($1,$2,$3,TRUE)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(product_id)
+        .bind(barcode)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .is_some_and(|db| db.is_unique_violation())
+            {
+                return ApiError::response(
+                    StatusCode::CONFLICT,
+                    "barcode_exists",
+                    "This barcode is already assigned to another product",
+                );
+            }
+            tracing::error!(error=%error, product_id=%product_id, "product barcode update failed");
+            ApiError::internal()
+        })?;
+    }
+
     let base_mapping_id: Uuid = sqlx::query_scalar(
         "SELECT id FROM product_unit WHERE product_id=$1 AND is_base_unit=TRUE",
     )
@@ -499,7 +538,7 @@ async fn update_product(
     })?;
 
     let row = sqlx::query_as::<_, Product>(
-        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id WHERE p.id=$1",
+        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url,(SELECT b.barcode FROM product_barcode b WHERE b.product_id=p.id ORDER BY b.is_primary DESC,b.barcode LIMIT 1) AS barcode FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id WHERE p.id=$1",
     )
     .bind(product_id)
     .fetch_one(&mut *tx)
@@ -523,6 +562,62 @@ async fn update_product(
         ApiError::internal()
     })?;
     Ok(Json(row))
+}
+
+async fn deactivate_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let actor = authorize(&state, &headers, "catalogue.manage").await?;
+    let mut tx = state.pool.begin().await.map_err(|error| {
+        tracing::error!(error=%error, "product deactivation transaction failed");
+        ApiError::internal()
+    })?;
+    let updated = sqlx::query(
+        "UPDATE product SET is_active=FALSE,updated_at=NOW() WHERE id=$1 AND is_active=TRUE",
+    )
+    .bind(product_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error=%error, product_id=%product_id, "product deactivation failed");
+        ApiError::internal()
+    })?;
+    if updated.rows_affected() == 0 {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM product WHERE id=$1)")
+            .bind(product_id).fetch_one(&mut *tx).await.map_err(|error| {
+                tracing::error!(error=%error, product_id=%product_id, "product existence check failed");
+                ApiError::internal()
+            })?;
+        if !exists {
+            return Err(ApiError::response(
+                StatusCode::NOT_FOUND,
+                "product_not_found",
+                "Product not found",
+            ));
+        }
+        return Err(ApiError::response(
+            StatusCode::CONFLICT,
+            "product_inactive",
+            "Product is already inactive",
+        ));
+    }
+    insert_audit(
+        &mut tx,
+        actor,
+        "product.deactivated",
+        "product",
+        product_id,
+        None,
+        Some(serde_json::json!({"is_active": false})),
+    )
+    .await?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(error=%error, product_id=%product_id, "product deactivation commit failed");
+        ApiError::internal()
+    })?;
+    Ok(Json(serde_json::json!({"is_active": false})))
 }
 
 async fn list_product_units(
@@ -806,7 +901,7 @@ async fn create_product(
             })?;
     }
     let row = sqlx::query_as::<_, Product>(
-        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id WHERE p.id=$1"
+        "SELECT p.id,p.category_id,p.sku,p.name,p.description,p.product_type,p.base_unit_id,u.code AS base_unit_code,u.name AS base_unit_name,p.cost_price::text AS cost_price,COALESCE((SELECT pp.unit_price::text FROM product_unit pu JOIN product_price pp ON pp.product_unit_id=pu.id JOIN price_list pl ON pl.id=pp.price_list_id WHERE pu.product_id=p.id AND pu.is_base_unit=TRUE AND pl.code='RETAIL' AND pp.valid_from<=NOW() AND (pp.valid_to IS NULL OR pp.valid_to>NOW()) ORDER BY pp.valid_from DESC LIMIT 1),'0') AS base_price,p.track_stock,p.is_active,COALESCE(sb.quantity_on_hand,0)::text AS quantity_on_hand,p.image_url,(SELECT b.barcode FROM product_barcode b WHERE b.product_id=p.id ORDER BY b.is_primary DESC,b.barcode LIMIT 1) AS barcode FROM product p JOIN unit u ON u.id=p.base_unit_id LEFT JOIN stock_balance sb ON sb.product_id=p.id WHERE p.id=$1"
     ).bind(product_id).fetch_one(&mut *tx).await.map_err(|error| { tracing::error!(error=%error,"product reload failed"); ApiError::internal() })?;
     insert_audit(
         &mut tx,

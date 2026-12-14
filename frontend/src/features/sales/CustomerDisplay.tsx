@@ -35,8 +35,8 @@ export function CustomerDisplay() {
   const itemCount = snapshot.lines.reduce((sum, line) => sum + Number(line.quantity || 0), 0)
 
   return (
-    <main className="min-h-screen bg-[#f4f6f8] text-slate-900">
-      <header className="border-b border-slate-200 bg-white shadow-sm">
+    <main className="flex h-dvh flex-col overflow-hidden bg-[#f4f6f8] text-slate-900">
+      <header className="shrink-0 border-b border-slate-200 bg-white shadow-sm">
         <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-5 py-4 sm:px-8">
           <div className="flex items-center gap-3">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-orange-500 text-xl font-black text-white shadow-sm">A</div>
@@ -52,8 +52,8 @@ export function CustomerDisplay() {
         </div>
       </header>
 
-      <div className="mx-auto grid min-h-[calc(100vh-81px)] max-w-[1600px] gap-5 p-4 sm:p-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(300px,0.8fr)] lg:gap-6 lg:p-8">
-        <section className="flex min-h-[62vh] flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm lg:min-h-0">
+      <div className="mx-auto grid min-h-0 w-full max-w-[1600px] flex-1 grid-rows-[minmax(0,1fr)] gap-3 overflow-hidden p-3 sm:gap-4 sm:p-4 lg:grid-cols-[minmax(0,1.7fr)_minmax(300px,0.8fr)] lg:gap-5 lg:p-6">
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-7">
             <div>
               <p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">{t('customerDisplay.checkoutLabel')}</p>
@@ -64,9 +64,9 @@ export function CustomerDisplay() {
             </span>
           </div>
 
-          {snapshot.lines.length ? (
+          {snapshot.lines.length || snapshot.cashReceived !== null && snapshot.cashReceived !== undefined ? (
             <>
-              <div className="flex-1 overflow-y-auto px-5 sm:px-7">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 sm:px-7">
                 <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-4 border-b border-slate-100 py-3 text-xs font-bold uppercase tracking-wide text-slate-400 sm:grid-cols-[minmax(0,1fr)_7rem_9rem]">
                   <span>{t('customerDisplay.product')}</span>
                   <span className="text-right">{t('customerDisplay.quantity')}</span>
@@ -91,6 +91,17 @@ export function CustomerDisplay() {
                   </div>
                   <div className="text-right">{(snapshot.discountTotal ?? 0) > 0 && <p className="mb-1 text-sm font-semibold text-emerald-700">{t('customerDisplay.discountApplied')}: −{money(snapshot.discountTotal ?? 0)}</p>}<strong className="text-3xl font-black tracking-tight text-orange-600 sm:text-5xl">{money(snapshot.total)}</strong></div>
                 </div>
+                {snapshot.cashReceived !== null && snapshot.cashReceived !== undefined && <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 sm:p-5"><div className="flex items-center justify-between gap-4 text-sm"><span className="font-semibold text-emerald-800">{t('customerDisplay.cashReceived')}</span><span className="font-bold tabular-nums text-slate-800">{money(snapshot.cashReceived)}</span></div><div className="mt-2 flex items-center justify-between gap-4"><span className="text-base font-bold text-emerald-900">{t('customerDisplay.changeDue')}</span><strong className="text-2xl font-black tabular-nums text-emerald-700 sm:text-3xl">{money(snapshot.changeDue ?? 0)}</strong></div></div>}
+                {snapshot.paymentQr && <div className="mt-5 flex flex-col items-center gap-4 rounded-2xl border border-orange-200 bg-white p-4 sm:flex-row sm:items-center sm:p-5">
+                  <img src={snapshot.paymentQr.dataUrl} alt={t('customerDisplay.promptpayTitle')} className="h-44 w-44 rounded-lg border border-slate-100 p-1" />
+                  <div className="min-w-0 text-center sm:text-left">
+                    <h3 className="text-lg font-bold text-slate-900">{t('customerDisplay.promptpayTitle')}</h3>
+                    <p className="mt-1 text-sm text-slate-500">{t('customerDisplay.promptpayRecipient')}: <span className="font-semibold text-slate-800">{snapshot.paymentQr.recipientName || '—'}</span></p>
+                    <p className="text-sm text-slate-500">{t('customerDisplay.promptpayPhone')}: <span className="font-semibold text-slate-800">{snapshot.paymentQr.phone}</span></p>
+                    <p className="mt-2 text-2xl font-black tabular-nums text-orange-600">{money(Number(snapshot.paymentQr.amount))}</p>
+                    <p className="mt-1 text-xs leading-5 text-slate-500">{t('customerDisplay.promptpayHint')}</p>
+                  </div>
+                </div>}
               </footer>
             </>
           ) : (
@@ -102,8 +113,8 @@ export function CustomerDisplay() {
           )}
         </section>
 
-        <aside className="flex flex-col gap-5">
-          <section className="relative flex min-h-[280px] flex-1 flex-col justify-between overflow-hidden rounded-3xl bg-gradient-to-br from-orange-500 via-orange-500 to-rose-600 p-6 text-white shadow-lg sm:p-8">
+        <aside className="hidden min-h-0 grid-rows-[minmax(0,1fr)_auto_auto] gap-3 overflow-hidden sm:gap-4 lg:grid lg:gap-5">
+          <section className="relative flex min-h-0 flex-col justify-between overflow-hidden rounded-3xl bg-gradient-to-br from-orange-500 via-orange-500 to-rose-600 p-4 text-white shadow-lg sm:p-5 lg:p-6">
             <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full border-[28px] border-white/10" />
             <div className="pointer-events-none absolute -bottom-20 -left-12 h-48 w-48 rounded-full bg-yellow-300/20 blur-2xl" />
             <div className="relative">
@@ -118,7 +129,7 @@ export function CustomerDisplay() {
             </div>
           </section>
 
-          <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+          <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">{t('customerDisplay.moreForYou')}</p>
             <div className="mt-4 grid grid-cols-2 gap-3">
               <div className="rounded-2xl bg-amber-50 p-4">

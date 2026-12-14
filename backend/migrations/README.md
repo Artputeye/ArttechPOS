@@ -112,3 +112,9 @@ Migration 20261208001100_add_offline_passkey_credentials.sql adds:
 - offline_passkey_credential: verified WebAuthn credential JSON, globally unique credential ID, user/device binding, and ES256 P-256 public-key coordinates. No authenticator private key is stored.
 
 The WebAuthn relying-party configuration is optional but must be supplied as a pair: WEBAUTHN_RP_ID and WEBAUTHN_RP_ORIGIN. Do not use the localhost values in production. Validation on 2026-12-08: 20/20 migrations applied successfully in arttechpos_offline_verify_test; 35 application tables are present.
+
+## PromptPay QR receiving settings (migration 20261211000300)
+
+- Adds an optional PromptPay receiving mobile number to the active business profile. The API normalizes spaces and hyphens and accepts Thai mobile numbers in the 06x, 08x and 09x ranges.
+- GET /api/v1/sales/payment-settings exposes only the receiving mobile number and business display name to users with sales.read, including Cashiers; the full business profile remains Manager-only.
+- POS generates a single-use Dynamic PromptPay QR for the exact payment amount. The QR is only a payment instruction; a Cashier must verify the funds in the bank app and explicitly confirm before the existing atomic checkout posts the sale. No bank notification, slip verification, or automatic settlement integration is included.

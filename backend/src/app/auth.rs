@@ -134,7 +134,7 @@ pub fn router() -> Router<AppState> {
         .route("/login", post(login))
         .route("/refresh", post(refresh))
         .route("/logout", post(logout))
-        .route("/me", get(me))
+        .route("/me", get(me).patch(update_display_name))
         .route("/password/change", post(change_password))
         .route("/users/{user_id}/password-reset", post(reset_password))
 }
@@ -483,6 +483,68 @@ async fn me(
         ApiError::internal()
     })?;
     Ok(Json(view))
+}
+
+async fn update_display_name(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<UpdateDisplayNameRequest>,
+) -> Result<Json<UserView>, (StatusCode, Json<ApiError>)> {
+    let user_id = authenticated_user_id(&state.pool, &state.auth, &headers).await?;
+    let display_name = input.display_name.trim();
+    let length = display_name.chars().count();
+    if !(1..=160).contains(&length) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_display_name",
+            "Display name must contain between 1 and 160 characters",
+        ));
+    }
+
+    let mut tx = state.pool.begin().await.map_err(|error| {
+        tracing::error!(error = %error, "display name update transaction failed");
+        ApiError::internal()
+    })?;
+    let user = sqlx::query_as::<_, UserRecord>(
+        "UPDATE app_user SET display_name = $1, updated_at = NOW() WHERE id = $2 AND is_active = TRUE
+         RETURNING id, username, password_hash, display_name, is_active, password_reset_required, auth_version",
+    )
+    .bind(display_name)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(error = %error, "display name update failed");
+        ApiError::internal()
+    })?
+    .ok_or_else(ApiError::unauthorized)?;
+
+    insert_audit(
+        &mut tx,
+        Some(user_id),
+        "auth.display_name.updated",
+        "app_user",
+        user_id,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(error = %error, "display name audit failed");
+        ApiError::internal()
+    })?;
+    let view = load_user_view(&mut tx, &user).await.map_err(|error| {
+        tracing::error!(error = %error, "updated user permissions lookup failed");
+        ApiError::internal()
+    })?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(error = %error, "display name update commit failed");
+        ApiError::internal()
+    })?;
+    Ok(Json(view))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateDisplayNameRequest {
+    display_name: String,
 }
 
 #[derive(Debug, Deserialize)]

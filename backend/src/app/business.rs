@@ -51,6 +51,7 @@ struct BusinessProfile {
     postal_code: Option<String>,
     phone: Option<String>,
     email: Option<String>,
+    promptpay_phone: Option<String>,
     vat_registered: bool,
     default_currency: String,
     created_at: DateTime<Utc>,
@@ -94,6 +95,7 @@ struct BusinessInput {
     postal_code: Option<String>,
     phone: Option<String>,
     email: Option<String>,
+    promptpay_phone: Option<String>,
     vat_registered: bool,
 }
 
@@ -200,6 +202,7 @@ fn validate_request(request: &mut SaveBusinessSetupRequest) -> bool {
         &mut request.business.postal_code,
         &mut request.business.phone,
         &mut request.business.email,
+        &mut request.business.promptpay_phone,
         &mut request.branch.address_line,
         &mut request.branch.subdistrict,
         &mut request.branch.district,
@@ -212,6 +215,24 @@ fn validate_request(request: &mut SaveBusinessSetupRequest) -> bool {
             return false;
         }
     }
+    if let Some(phone) = request.business.promptpay_phone.as_mut() {
+        let normalized: String = phone
+            .chars()
+            .filter(|ch| *ch != '-' && !ch.is_whitespace())
+            .collect();
+        if normalized.len() != 10
+            || !normalized.starts_with('0')
+            || !normalized
+                .as_bytes()
+                .get(1)
+                .is_some_and(|digit| matches!(*digit, b'6' | b'8' | b'9'))
+            || !normalized.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return false;
+        }
+        *phone = normalized;
+    }
+
     !(request
         .business
         .trade_name
@@ -293,7 +314,7 @@ async fn get_setup(
     authorize(&state, &headers, "business.read").await?;
     let business = sqlx::query_as::<_, BusinessProfile>(
         "SELECT id, legal_name, trade_name, tax_id, head_office_code, address_line,
-                subdistrict, district, province, postal_code, phone, email,
+                subdistrict, district, province, postal_code, phone, email, promptpay_phone,
                 vat_registered, default_currency, created_at, updated_at
          FROM business_profile WHERE is_active = TRUE",
     )
@@ -361,18 +382,18 @@ async fn save_setup(
     let business = sqlx::query_as::<_, BusinessProfile>(
         "INSERT INTO business_profile (
             id, legal_name, trade_name, tax_id, head_office_code, address_line,
-            subdistrict, district, province, postal_code, phone, email, vat_registered, default_currency
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'THB')
+            subdistrict, district, province, postal_code, phone, email, promptpay_phone, vat_registered, default_currency
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'THB')
          ON CONFLICT (is_active) WHERE is_active = TRUE DO UPDATE SET
             legal_name = EXCLUDED.legal_name, trade_name = EXCLUDED.trade_name,
             tax_id = EXCLUDED.tax_id, head_office_code = EXCLUDED.head_office_code,
             address_line = EXCLUDED.address_line, subdistrict = EXCLUDED.subdistrict,
             district = EXCLUDED.district, province = EXCLUDED.province,
             postal_code = EXCLUDED.postal_code, phone = EXCLUDED.phone,
-            email = EXCLUDED.email, vat_registered = EXCLUDED.vat_registered,
-            updated_at = NOW()
+            email = EXCLUDED.email, promptpay_phone = EXCLUDED.promptpay_phone,
+            vat_registered = EXCLUDED.vat_registered, updated_at = NOW()
          RETURNING id, legal_name, trade_name, tax_id, head_office_code, address_line,
-                   subdistrict, district, province, postal_code, phone, email,
+                   subdistrict, district, province, postal_code, phone, email, promptpay_phone,
                    vat_registered, default_currency, created_at, updated_at",
     )
     .bind(Uuid::new_v4())
@@ -387,6 +408,7 @@ async fn save_setup(
     .bind(&request.business.postal_code)
     .bind(&request.business.phone)
     .bind(&request.business.email)
+    .bind(&request.business.promptpay_phone)
     .bind(request.business.vat_registered)
     .fetch_one(&mut *tx)
     .await

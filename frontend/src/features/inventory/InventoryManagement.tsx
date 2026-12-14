@@ -4,6 +4,42 @@ import { loadProducts, loadProductUnits, type ProductRecord, type ProductUnitRec
 import { loadBalances, loadMovements, postAdjustment, postReceipt, type StockBalance, type StockMovement } from './api'
 
 interface Props { accessToken: string; canManage: boolean }
+function ProductSearchField({ products, onChange, label, inputClass }: { products: ProductRecord[]; onChange: (id: string) => void; label: string; inputClass: string }) {
+  const { t } = useTranslation()
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const normalized = query.trim().toLocaleLowerCase()
+  const matches = products.filter((product) => !normalized || [product.name, product.sku, product.barcode ?? ''].some((field) => field.toLocaleLowerCase().includes(normalized))).slice(0, 12)
+
+  return <label className="relative block text-xs font-medium text-slate-600">{label}
+    <input
+      className={inputClass}
+      required
+      value={query}
+      placeholder={t('inventory.searchProduct')}
+      autoComplete="off"
+      onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)}
+      onChange={(event) => { setQuery(event.target.value); onChange(''); setOpen(true) }}
+      aria-expanded={open && matches.length > 0}
+      aria-autocomplete="list"
+    />
+    {open && <div className="absolute z-30 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+      {matches.length > 0 ? matches.map((product) => <button
+        key={product.id}
+        type="button"
+        className="flex w-full flex-col px-3 py-2 text-left hover:bg-orange-50 focus:bg-orange-50 focus:outline-none"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => { onChange(product.id); setQuery(product.name); setOpen(false) }}
+      >
+        <span className="text-sm font-medium text-slate-800">{product.name}</span>
+        <span className="text-xs text-slate-500">{product.sku}{product.barcode ? ' · ' + product.barcode : ''}</span>
+      </button>) : <p className="px-3 py-3 text-xs text-slate-500">{t('inventory.noSearchResults')}</p>}
+      {matches.length === 12 && <p className="border-t border-slate-100 px-3 py-2 text-[11px] text-slate-400">{t('inventory.searchHint')}</p>}
+    </div>}
+  </label>
+}
+
 export function InventoryManagement({ accessToken, canManage }: Props) {
   const { t, i18n } = useTranslation()
   const [products, setProducts] = useState<ProductRecord[]>([])
@@ -37,8 +73,6 @@ export function InventoryManagement({ accessToken, canManage }: Props) {
         if (!active) return
         const stock = p.filter((item) => item.track_stock && item.is_active)
         setProducts(stock); setBalances(b); setMovements(m)
-        setReceiptProduct((current) => current || stock[0]?.id || '')
-        setAdjustProduct((current) => current || stock[0]?.id || '')
       })
       .catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : t('inventory.loadFailed')) })
       .finally(() => { if (active) setLoading(false) })
@@ -92,7 +126,6 @@ export function InventoryManagement({ accessToken, canManage }: Props) {
   const input = 'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-500 focus:ring-2 focus:ring-slate-200'
   const label = 'block text-xs font-medium text-slate-600'
   const button = 'rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-orange-600 disabled:opacity-50'
-  const productOptions = products.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>)
 
   return <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
     <div><p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">{t('inventory.eyebrow')}</p><h2 className="mt-1 text-lg font-semibold text-slate-900">{t('inventory.title')}</h2><p className="mt-1 text-sm text-slate-500">{t('inventory.description')}</p></div>
@@ -101,7 +134,7 @@ export function InventoryManagement({ accessToken, canManage }: Props) {
         <form onSubmit={submitReceipt} className="rounded-lg border border-slate-200 p-4">
           <h3 className="text-sm font-semibold text-slate-800">{t('inventory.receiveStock')}</h3>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <label className={label}>{t('inventory.product')}<select className={input} required value={receiptProduct} onChange={(e) => setReceiptProduct(e.target.value)}>{productOptions}</select></label>
+            <ProductSearchField products={products} onChange={setReceiptProduct} label={t('inventory.product')} inputClass={input}/>
             <label className={label}>{t('inventory.receivingUnit')}<select className={input} required value={receiptUnit} onChange={(e) => setReceiptUnit(e.target.value)}>{receiptUnits.map((u) => <option key={u.id} value={u.id}>{u.unit_name} ({u.unit_code})</option>)}</select></label>
             <label className={label}>{t('inventory.quantity')}<input className={input} required inputMode="decimal" value={receiptQuantity} onChange={(e) => setReceiptQuantity(e.target.value)}/></label>
             <label className={label}>{t('inventory.unitCost')}<input className={input} inputMode="decimal" value={unitCost} onChange={(e) => setUnitCost(e.target.value)}/></label>
@@ -113,7 +146,7 @@ export function InventoryManagement({ accessToken, canManage }: Props) {
         <form onSubmit={submitAdjustment} className="rounded-lg border border-slate-200 p-4">
           <h3 className="text-sm font-semibold text-slate-800">{t('inventory.adjustStock')}</h3>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <label className={label}>{t('inventory.product')}<select className={input} required value={adjustProduct} onChange={(e) => setAdjustProduct(e.target.value)}>{productOptions}</select></label>
+            <ProductSearchField products={products} onChange={setAdjustProduct} label={t('inventory.product')} inputClass={input}/>
             <label className={label}>{t('inventory.adjustmentUnit')}<select className={input} required value={adjustUnit} onChange={(e) => setAdjustUnit(e.target.value)}>{adjustUnits.map((u) => <option key={u.id} value={u.id}>{u.unit_name} ({u.unit_code})</option>)}</select></label>
             <label className={label}>{t('inventory.direction')}<select className={input} value={direction} onChange={(e) => setDirection(e.target.value as 'increase' | 'decrease')}><option value="increase">{t('inventory.increase')}</option><option value="decrease">{t('inventory.decrease')}</option></select></label>
             <label className={label}>{t('inventory.quantity')}<input className={input} required inputMode="decimal" value={adjustQuantity} onChange={(e) => setAdjustQuantity(e.target.value)}/></label>

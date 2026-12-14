@@ -80,6 +80,7 @@ erDiagram
 | postal_code | VARCHAR(10) | NULL |
 | phone | VARCHAR(50) | NULL |
 | email | VARCHAR(254) | NULL |
+| promptpay_phone | VARCHAR(10) | NULL; normalized Thai mobile number linked to PromptPay |
 | vat_registered | BOOLEAN | NOT NULL DEFAULT false |
 | is_active | BOOLEAN | NOT NULL DEFAULT true |
 | default_currency | CHAR(3) | NOT NULL DEFAULT 'THB' |

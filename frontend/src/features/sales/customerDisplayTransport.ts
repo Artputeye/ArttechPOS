@@ -6,11 +6,21 @@ export type CustomerDisplayLine = {
   lineTotal: number
 }
 
+export type CustomerDisplayPaymentQr = {
+  dataUrl: string
+  amount: string
+  recipientName: string | null
+  phone: string
+}
+
 export type CustomerDisplaySnapshot = {
   lines: CustomerDisplayLine[]
   total: number
   discountTotal?: number
   currency: string
+  paymentQr?: CustomerDisplayPaymentQr | null
+  cashReceived?: number | null
+  changeDue?: number | null
 }
 
 type CustomerDisplayMessage =

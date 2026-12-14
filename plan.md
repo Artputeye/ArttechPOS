@@ -405,6 +405,15 @@ Still blocked:
 - Limitation: Docker CLI configuration could be validated, but Docker Engine was unavailable, so image build/container startup and LAN browser validation remain pending.
 - No production database was accessed or changed. No secrets were written to the environment file. No commit or push was performed.
 
+## Project-specific LAN Virtual IP (2026-12-14)
+
+- Accepted ADR 0013: ArttechPOS receives a dedicated secondary IPv4 address on the Windows Server LAN adapter. Docker publishes the app port on that specific host IP, allowing separate projects to reuse a port when their IPs differ.
+- `/settings/network` now captures this project's Virtual IP, local domain name, and host port; it generates an administrator-run PowerShell command and the matching MikroTik Static DNS command.
+- `deploy/docker/apply-virtual-ip.ps1` detects the active default-route adapter/subnet, rejects an address already configured or observed in the neighbor table, adds the secondary IP, creates a LAN-scoped Windows Firewall rule, backs up `production.env`, and recreates only the app container.
+- The browser does not receive Windows administrator or Docker daemon access. MikroTik DNS and DHCP reservation/exclusion remain explicit router-side steps.
+- Initial deployment keeps the existing host binding until the administrator chooses and applies an unused Virtual IP. No Windows IP, Router configuration, production database, or Docker volume is changed automatically by the web page.
+
+
 
 ## Customer-facing Dual Screen (2026-12-11)
 
@@ -413,3 +422,18 @@ Still blocked:
 - [ ] Future option: add an authenticated LAN relay adapter for a separate tablet/customer display, only when requested; do not add server traffic to local dual-screen mode.
 - [x] Add dedicated customer-facing promotion/advertising regions separate from the live basket and amount due. Campaign management/content uploads remain future work.
 - Decision recorded in ADR 0013.
+
+## Cross-platform Virtual IP + mDNS (2026-12-14)
+
+- [x] Update `/settings/network` to use a project-specific `.local` hostname and generate Windows and Raspberry Pi setup commands.
+- [x] Add Windows mDNS responder based on Python zeroconf, installed as a SYSTEM startup Scheduled Task.
+- [x] Add Raspberry Pi OS/Debian Avahi host-record setup script.
+- [x] Update the Windows Virtual IP apply script to configure the mDNS responder after binding Docker to the Virtual IP.
+- [x] Build a standalone Windows Network Agent installer EXE with the mDNS runtime bundled; the target server does not need Python installed.
+- [x] Add a Debian 12+ / Ubuntu 22.04+ / Raspberry Pi OS Linux Network Agent installer using Python standard library, systemd, NetworkManager, and Avahi with the shared Agent API/token contract.
+- [ ] Install and validate the Linux Agent on a separate Debian/Raspberry Pi OS host, including systemd startup, Docker-to-host Agent access, Virtual IP persistence, and mDNS resolution.
+- [ ] Install and validate the EXE on a separate Windows test host, including Agent health and startup-task recovery.
+- [x] Update ADR 0013: MikroTik Local DNS is optional future configuration, not required for the initial mDNS access path.
+- [ ] Validate Windows mDNS startup and name resolution from physical Windows, Android, iOS and Linux clients.
+- [ ] Validate Raspberry Pi 4 and Pi 5 Avahi behavior on the target LAN.
+- Limitation: mDNS depends on multicast UDP 5353 and client resolver support; Android arbitrary `.local` resolution can vary by device/browser.

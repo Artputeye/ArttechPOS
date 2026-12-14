@@ -29,9 +29,14 @@ export interface SaleSummary {
   discount_total: string
   tax_total: string
   grand_total: string
+  refund_total: string
   promotion_title_snapshot: string | null
   tax_status: string
   occurred_at: string
+}
+export interface PromptPaySettings {
+  promptpay_phone: string | null
+  recipient_name: string | null
 }
 export interface CheckoutResult {
   sale: SaleSummary
@@ -56,7 +61,29 @@ async function request<T>(token: string, path: string, method = 'GET', body?: un
   return await response.json() as T
 }
 export const loadSellableProducts = (token: string, query = '') => request<SellableProduct[]>(token, '/products' + (query ? '?q=' + encodeURIComponent(query) : ''))
-export const loadRecentSales = (token: string) => request<SaleSummary[]>(token, '/recent')
+export interface SalesReportSummary {
+  sales_count: number
+  subtotal_total: string
+  discount_total: string
+  refund_total: string
+  net_sales: string
+  tax_total: string
+  cost_total: string
+  gross_profit: string | null
+  sale_line_count: number
+  costed_line_count: number
+  cost_coverage_percent: string
+}
+const reportQuery = (from?: string, to?: string) => {
+  const params = new URLSearchParams()
+  if (from) params.set('from', from)
+  if (to) params.set('to', to)
+  const query = params.toString()
+  return query ? '?' + query : ''
+}
+export const loadRecentSales = (token: string, from?: string, to?: string) => request<SaleSummary[]>(token, '/recent' + reportQuery(from, to))
+export const loadSalesReport = (token: string, from?: string, to?: string) => request<SalesReportSummary>(token, '/report' + reportQuery(from, to))
+export const loadPromptPaySettings = (token: string) => request<PromptPaySettings>(token, '/payment-settings')
 export const checkout = (token: string, body: {
   idempotency_key: string
   lines: Array<{ product_unit_id: string; quantity: string }>

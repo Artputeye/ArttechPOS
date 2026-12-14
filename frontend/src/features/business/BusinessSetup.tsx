@@ -15,7 +15,7 @@ const emptyForm: BusinessSetupPayload = {
   business: {
     legal_name: '', trade_name: '', tax_id: '', head_office_code: '',
     address_line: '', subdistrict: '', district: '', province: '',
-    postal_code: '', phone: '', email: '', vat_registered: false,
+    postal_code: '', phone: '', email: '', promptpay_phone: '', vat_registered: false,
   },
   branch: {
     branch_code: '', name: '', is_head_office: true, address_line: '',
@@ -52,6 +52,7 @@ export function BusinessSetup({ accessToken, canUpdate }: Props) {
             postal_code: data.business.postal_code ?? '',
             phone: data.business.phone ?? '',
             email: data.business.email ?? '',
+            promptpay_phone: data.business.promptpay_phone ?? '',
             vat_registered: data.business.vat_registered,
           } : emptyForm.business,
           branch: data.branch ? {
@@ -128,6 +129,7 @@ export function BusinessSetup({ accessToken, canUpdate }: Props) {
                 <label className={labelClass}>{t('business.headOfficeCode')}<input className={inputClass} maxLength={10} value={form.business.head_office_code} onChange={(e) => setBusiness('head_office_code', e.target.value)} /></label>
                 <label className={labelClass}>{t('business.email')}<input className={inputClass} type="email" maxLength={254} value={form.business.email} onChange={(e) => setBusiness('email', e.target.value)} /></label>
                 <label className={labelClass}>{t('business.phone')}<input className={inputClass} maxLength={50} value={form.business.phone} onChange={(e) => setBusiness('phone', e.target.value)} /></label>
+                <label className={labelClass}>{t('business.promptpayPhone')}<input className={inputClass} inputMode="tel" autoComplete="tel" placeholder="08X-XXX-XXXX" pattern="0[689][0-9 -]{8,12}" maxLength={17} value={form.business.promptpay_phone} onChange={(e) => setBusiness('promptpay_phone', e.target.value)} /><span className="mt-1 block text-xs font-normal text-slate-500">{t('business.promptpayPhoneHint')}</span></label>
               </div>
             </div>
 

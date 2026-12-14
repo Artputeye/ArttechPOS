@@ -137,7 +137,6 @@ struct SaleLineForAdjustment {
     base_quantity: String,
     base_unit_code: String,
     base_unit_name: String,
-    unit_price: String,
     line_total: String,
     entered_unit_precision: i16,
     base_unit_precision: i16,
@@ -384,7 +383,7 @@ async fn void_sale(
     .await?;
     let lines = sqlx::query_as::<_, SaleLineForAdjustment>(
         "SELECT id,product_id,product_unit_id,entered_quantity::text,entered_unit_code,entered_unit_name,
-         conversion_factor::text,base_quantity::text,base_unit_code,base_unit_name,unit_price::text,line_total::text,entered_unit_precision,base_unit_precision,track_stock_snapshot
+         conversion_factor::text,base_quantity::text,base_unit_code,base_unit_name,line_total::text,entered_unit_precision,base_unit_precision,track_stock_snapshot
          FROM pos_sale_item WHERE sale_id=$1 ORDER BY id"
     ).bind(sale_id).fetch_all(&mut *tx).await.map_err(|_| ApiError::internal())?;
     for line in &lines {
@@ -473,7 +472,7 @@ async fn refund_sale(
         }
         let line=sqlx::query_as::<_,SaleLineForAdjustment>(
             "SELECT id,product_id,product_unit_id,entered_quantity::text,entered_unit_code,entered_unit_name,
-             conversion_factor::text,base_quantity::text,base_unit_code,base_unit_name,unit_price::text,line_total::text,entered_unit_precision,base_unit_precision,track_stock_snapshot
+             conversion_factor::text,base_quantity::text,base_unit_code,base_unit_name,line_total::text,entered_unit_precision,base_unit_precision,track_stock_snapshot
              FROM pos_sale_item WHERE id=$1 AND sale_id=$2 FOR SHARE"
         ).bind(requested.sale_item_id).bind(sale_id).fetch_optional(&mut *tx).await.map_err(|_|ApiError::internal())?
          .ok_or_else(ApiError::invalid)?;
@@ -483,8 +482,12 @@ async fn refund_sale(
         let (_already,remaining,base,refund,base_exact):(String,bool,String,String,bool)=sqlx::query_as(
             "SELECT COALESCE((SELECT SUM(ai.returned_quantity) FROM pos_sale_adjustment_item ai JOIN pos_sale_adjustment a ON a.id=ai.adjustment_id WHERE ai.sale_item_id=$1),0)::text,
              COALESCE((SELECT SUM(ai.returned_quantity) FROM pos_sale_adjustment_item ai JOIN pos_sale_adjustment a ON a.id=ai.adjustment_id WHERE ai.sale_item_id=$1),0)+$2::numeric <= $3::numeric,
-             ($2::numeric*$4::numeric)::text,round($2::numeric*$5::numeric,2)::text,($2::numeric*$4::numeric)=round($2::numeric*$4::numeric,$6)"
-        ).bind(line.id).bind(&requested.quantity).bind(&line.entered_quantity).bind(&line.conversion_factor).bind(&line.unit_price).bind(line.base_unit_precision)
+             ($2::numeric*$4::numeric)::text,
+             CASE WHEN COALESCE((SELECT SUM(ai.returned_quantity) FROM pos_sale_adjustment_item ai JOIN pos_sale_adjustment a ON a.id=ai.adjustment_id WHERE ai.sale_item_id=$1),0)+$2::numeric >= $3::numeric
+               THEN GREATEST($6::numeric-COALESCE((SELECT SUM(ai.refund_amount) FROM pos_sale_adjustment_item ai JOIN pos_sale_adjustment a ON a.id=ai.adjustment_id WHERE ai.sale_item_id=$1),0),0)::text
+               ELSE round($2::numeric*$6::numeric/$3::numeric,2)::text END,
+             ($2::numeric*$4::numeric)=round($2::numeric*$4::numeric,$5)"
+        ).bind(line.id).bind(&requested.quantity).bind(&line.entered_quantity).bind(&line.conversion_factor).bind(line.base_unit_precision).bind(&line.line_total)
          .fetch_one(&mut *tx).await.map_err(|_|ApiError::invalid())?;
         if !remaining || !base_exact {
             return Err(ApiError::response(
