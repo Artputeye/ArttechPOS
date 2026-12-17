@@ -436,4 +436,16 @@ Still blocked:
 - [x] Update ADR 0013: MikroTik Local DNS is optional future configuration, not required for the initial mDNS access path.
 - [ ] Validate Windows mDNS startup and name resolution from physical Windows, Android, iOS and Linux clients.
 - [ ] Validate Raspberry Pi 4 and Pi 5 Avahi behavior on the target LAN.
+
 - Limitation: mDNS depends on multicast UDP 5353 and client resolver support; Android arbitrary `.local` resolution can vary by device/browser.
+
+## Network feature delivery and environment validation (2026-12-17)
+
+- Network Settings UI is implemented in `frontend/src/features/network/NetworkSettings.tsx`. It captures the project-specific Virtual IP, `.local` mDNS hostname, and host port; validates inputs; previews the access URL; and submits the deployment request through the backend Network API. The page also documents Windows and Linux Agent installation.
+- The UI can be developed, built, and exercised in Development or Testing; Production is not a prerequisite for rendering or validating the page. Applying a Virtual IP is a privileged host-network operation and must target an explicitly selected non-production test host until end-to-end validation is complete.
+- Environment separation is required: Development for UI/API iteration, Testing for real Agent/Virtual-IP/mDNS/Firewall/Docker/rollback validation on isolated Windows and Linux VMs, and Production only after test acceptance and explicit operator approval. Test credentials/Agent tokens and target addresses must not point to Production.
+- Phase 2 completed: Windows Network Agent installer rebuilt successfully; PowerShell/Python/Bash syntax checks passed. Installer artifact: `dist/ArttechPOS-Network-Agent-Setup.exe` (10,887,168 bytes; SHA-256 `277B7BB334058866DA7A3A4E79977D8F34733E24256C26F6C93E84A355`).
+- Phase 3 completed locally: backend Rust tests passed (33/33); Linux Agent HTTP integration harness passed with the host network-apply command mocked; Windows Agent token/payload validation passed; Rust formatting and `git diff --check` passed. Input validation was aligned across backend and both agents to reject loopback and link-local addresses as well as invalid/reserved addresses.
+- Phase 4 pending: create isolated Hyper-V guests on the Windows 11 Pro development host (16 GB RAM). Start with Ubuntu Server using a modest allocation (2 vCPU, 2 GB startup RAM, up to 4 GB if Dynamic Memory is enabled, 32 GB disk); test one VM at a time. Then create a separate Windows VM. Use an External Virtual Switch only after identifying the correct physical adapter and confirming the test IP range is unused. Do not change the Host's primary IP or Production network configuration.
+- Real-host checks still required: Agent installation and service/startup recovery; Agent health and authenticated deployment; secondary-IP persistence and conflict handling; Docker binding/recreation; Firewall behavior; mDNS resolution from another LAN client; and rollback/removal. The previous Linux integration harness mocked network changes, so it does not count as host-level validation.
+- Production deployment, real Host/Router/Firewall/Docker network changes, and commit/push of the implementation changes remain separate operator-approved steps. Do not automatically deploy to Production after VM tests.
